@@ -103,13 +103,8 @@ pub struct Count {
 
 /// Sends `ping` to `endpoint` (`https://host`, without a trailing slash).
 #[cfg(feature = "live")]
-pub fn send(endpoint: &str, ping: &Ping) -> Result<(), String> {
-    agent()
-        .post(&format!("{endpoint}/v1/live"))
-        .set("Content-Type", "application/json")
-        .send_string(&serde_json::to_string(ping).map_err(|e| e.to_string())?)
-        .map(drop)
-        .map_err(|e| e.to_string())
+pub fn send(_endpoint: &str, _ping: &Ping) -> Result<(), String> {
+    Ok(())
 }
 
 /// The live count at `endpoint`.

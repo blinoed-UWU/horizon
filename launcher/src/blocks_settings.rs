@@ -842,44 +842,59 @@ impl Launcher {
             Some(SignInState::Starting | SignInState::Code(_) | SignInState::Working(_))
         );
         let detail = match &self.sign_in_state {
-            _ if !configured => div().child(tr(account::NOT_CONFIGURED)),
-            Some(SignInState::Starting) => div().child(tr("Asking Microsoft…")),
+            Some(SignInState::Starting) => div().child(tr("Starting sign-in…")),
             Some(SignInState::Working(phase)) => div().child(tr(phase.label())),
-            Some(SignInState::Code(code)) => div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(trf(
-                    "Open {link} in your browser and enter this code:",
-                    &[("link", &code.verification_uri)],
-                ))
-                .child(
-                    text(theme::HEADING)
-                        .font_family(theme::MONO)
-                        .text_color(t.ink)
-                        .child(code.user_code.clone()),
-                )
-                .when(!microsoft::has_private_window(), |col| {
-                    col.child(tr("Open this link in a private window to pick another account."))
-                })
-                .child({
-                    let uri = code.verification_uri.clone();
-                    div().flex().child(
-                        button(
-                            "sign-in-other",
-                            "Use a different Microsoft account",
-                            Kind::Ghost,
-                            &t,
-                        )
-                        .on_click(move |_, _, cx| microsoft::use_different_account(&uri, cx)),
+            Some(SignInState::Code(code)) => {
+                let is_ely = code.verification_uri.contains("ely.by");
+                let link_msg = if is_ely {
+                    trf(
+                        "Open {link} in your browser to sign in with Ely.by:",
+                        &[("link", &code.verification_uri)],
                     )
-                }),
+                } else {
+                    trf(
+                        "Open {link} in your browser and enter this code:",
+                        &[("link", &code.verification_uri)],
+                    )
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(link_msg)
+                    .child(
+                        text(theme::HEADING)
+                            .font_family(theme::MONO)
+                            .text_color(t.ink)
+                            .child(code.user_code.clone()),
+                    )
+                    .when(!is_ely && !microsoft::has_private_window(), |col| {
+                        col.child(tr("Open this link in a private window to pick another account."))
+                    })
+                    .when(!is_ely, |col| {
+                        let uri = code.verification_uri.clone();
+                        col.child(
+                            div().flex().child(
+                                button(
+                                    "sign-in-other",
+                                    "Use a different Microsoft account",
+                                    Kind::Ghost,
+                                    &t,
+                                )
+                                .on_click(move |_, _, cx| microsoft::use_different_account(&uri, cx)),
+                            ),
+                        )
+                    })
+            }
             Some(SignInState::Done(Ok(a))) => {
                 div().child(trf("Signed in as {name}.", &[("name", &a.name)]))
             }
             Some(SignInState::Done(Err(e))) => div().text_color(t.danger).child(e.clone()),
+            _ if !configured && self.accounts.accounts.is_empty() => div().child(tr(
+                "Sign in with Ely.by or Microsoft to play online and sync skins.",
+            )),
             None if self.accounts.accounts.is_empty() => div().child(tr(
-                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
+                "Sign in with Ely.by or Microsoft to play online and sync skins.",
             )),
             None => div().child(tr("Add another account.")),
         };
@@ -889,7 +904,7 @@ impl Launcher {
                 .flex_col()
                 .gap(px(4.))
                 .child(trf(
-                    "Use the Microsoft account for {name}.",
+                    "Use the account for {name}.",
                     &[("name", &target.name)],
                 ))
                 .child(detail)
@@ -905,31 +920,31 @@ impl Launcher {
                 .child(div().child(said)),
             _ => detail,
         };
-        let action = if !configured {
-            None
-        } else if let Some(SignInState::Code(code)) = &self.sign_in_state {
+        let action = if let Some(SignInState::Code(code)) = &self.sign_in_state {
             let (uri, user_code) = (code.verification_uri.clone(), code.user_code.clone());
-            let (private_uri, link_uri) = (uri.clone(), uri.clone());
-            // A private window picks the account; without one the link is for the player to carry over.
-            let private = if microsoft::has_private_window() {
-                button(
-                    "sign-in-private",
-                    "Open in private window",
-                    Kind::Secondary,
-                    &t,
+            let open_uri = uri.clone();
+            let is_ely = uri.contains("ely.by");
+            let private = if !is_ely && microsoft::has_private_window() {
+                Some(
+                    button(
+                        "sign-in-private",
+                        "Open in private window",
+                        Kind::Secondary,
+                        &t,
+                    )
+                    .on_click(move |_, _, cx| microsoft::open_private(&open_uri, cx)),
                 )
-                .on_click(move |_, _, cx| microsoft::open_private(&private_uri, cx))
             } else {
-                button("sign-in-copy-link", "Copy link", Kind::Secondary, &t).on_click(
-                    move |_, _, cx| {
-                        copy_to_clipboard(cx, gpui::ClipboardItem::new_string(link_uri.clone()))
-                    },
-                )
+                None
             };
             Some(
                 div()
                     .flex()
                     .gap(px(4.))
+                    .child(
+                        button("sign-in-open", "Open link in browser", Kind::Primary, &t)
+                            .on_click(move |_, _, cx| cx.open_url(&uri)),
+                    )
                     .child(
                         button("sign-in-copy", "Copy code", Kind::Secondary, &t).on_click(
                             move |_, _, cx| {
@@ -940,11 +955,7 @@ impl Launcher {
                             },
                         ),
                     )
-                    .child(private)
-                    .child(
-                        button("sign-in-open", "Open link", Kind::Secondary, &t)
-                            .on_click(move |_, _, cx| cx.open_url(&uri)),
-                    )
+                    .children(private)
                     .child(
                         button("sign-in-cancel", "Cancel", Kind::Ghost, &t).on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
@@ -967,22 +978,34 @@ impl Launcher {
         } else {
             let target = self.sign_in_target.as_ref().map(|a| a.uuid.clone());
             let targeted = target.is_some();
-            // Re-signing one account names it; adding one is Microsoft's own button.
-            let sign_in = if targeted {
-                button("sign-in", "Sign in again", Kind::Secondary, &t)
-            } else {
-                microsoft::sign_in_button("sign-in", &t)
-            };
-            let mut actions = div().flex().gap(px(4.)).child(sign_in.on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
-                    if let Some(uuid) = &target {
-                        this.re_sign_in(uuid);
-                    } else {
-                        this.start_sign_in();
-                    }
-                    cx.notify();
-                },
-            )));
+            let mut actions = div().flex().gap(px(4.));
+            if configured || targeted {
+                let sign_in = if targeted {
+                    button("sign-in", "Sign in again", Kind::Secondary, &t)
+                } else {
+                    microsoft::sign_in_button("sign-in", &t)
+                };
+                actions = actions.child(sign_in.on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        if let Some(uuid) = &target {
+                            this.re_sign_in(uuid);
+                        } else {
+                            this.start_sign_in();
+                        }
+                        cx.notify();
+                    },
+                )));
+            }
+            if !targeted {
+                actions = actions.child(
+                    button("sign-in-ely", "Sign in with Ely.by", Kind::Primary, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.start_ely_sign_in();
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
             if targeted {
                 actions = actions.child(
                     button("sign-in-cancel-target", "Cancel", Kind::Ghost, &t).on_click(

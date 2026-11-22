@@ -132,38 +132,66 @@ impl Launcher {
         };
         // Adding an account is the mockup's white button; signing one in again, the code and
         // the waiting keep their own buttons.
-        let button: Option<AnyElement> = if configured && idle && self.sign_in_target.is_none() {
-            Some(
+        let button: Option<AnyElement> = if idle && self.sign_in_target.is_none() {
+            let mut col = div().flex().flex_col().gap(px(10.)).mt(px(24.));
+            if configured {
+                col = col.child(
+                    keyboard(
+                        div()
+                            .id("glass-sign-in")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.))
+                            .h(px(48.))
+                            .w_full()
+                            .rounded(px(radius::ROW))
+                            .bg(gpui::white())
+                            // On a light plate, Microsoft's white button keeps an edge.
+                            .when(ui::light(), |d| d.border_1().border_color(ui::white(0.15)))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .font_family(horizon_theme::glass::FONT)
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(gpui::rgb(0x100a1f))
+                            .child(microsoft::logo(18.))
+                            .child(tr("Sign in with Microsoft")),
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.start_sign_in();
+                        cx.notify();
+                    })),
+                );
+            }
+            col = col.child(
                 keyboard(
                     div()
-                        .id("glass-sign-in")
+                        .id("glass-sign-in-ely")
                         .flex()
                         .items_center()
                         .justify_center()
                         .gap(px(10.))
                         .h(px(48.))
                         .w_full()
-                        .mt(px(24.))
                         .rounded(px(radius::ROW))
-                        .bg(gpui::white())
-                        // On a light plate, Microsoft's white button keeps an edge.
-                        .when(ui::light(), |d| d.border_1().border_color(ui::white(0.15)))
+                        .bg(gpui::rgb(0x2563eb))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .font_family(horizon_theme::glass::FONT)
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui::rgb(0x100a1f))
-                        .child(microsoft::logo(18.))
-                        .child(tr("Sign in with Microsoft")),
+                        .text_color(gpui::white())
+                        .child(tr("Sign in with Ely.by")),
                     &t,
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.start_sign_in();
+                    this.start_ely_sign_in();
                     cx.notify();
-                }))
-                .into_any_element(),
-            )
+                })),
+            );
+            Some(col.into_any_element())
         } else {
             action.map(|a| div().mt(px(20.)).child(a).into_any_element())
         };

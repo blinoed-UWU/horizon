@@ -4891,7 +4891,7 @@ impl Settings {
     }
     /// Whether the cheaper scene is on ([`performance`](Self::performance)).
     pub fn performance(&self) -> bool {
-        self.performance.unwrap_or(false)
+        self.performance.unwrap_or(true)
     }
     /// Registry mods update by themselves ([`Settings::mods_auto_update`]): on unless turned off.
     pub fn auto_updates_mods(&self) -> bool {

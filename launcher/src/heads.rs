@@ -170,6 +170,32 @@ fn session_skin(
     (!url.is_empty()).then_some(url)
 }
 
+fn ely_skin(
+    name: &str,
+    cache: &Path,
+    fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<String> {
+    let file = cache.join(format!("{name}.ely-skin-url"));
+    let fresh = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < SESSION_SKIN_FOR);
+    if fresh {
+        if let Ok(url) = std::fs::read_to_string(&file) {
+            return (!url.is_empty()).then_some(url);
+        }
+    }
+    let body = fetch(&format!("http://skinsystem.ely.by/textures/{name}"))?;
+    let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let url = val["SKIN"]["url"].as_str().unwrap_or_default().to_owned();
+    if std::fs::create_dir_all(cache).is_ok() {
+        let _ = std::fs::write(&file, &url);
+    }
+    (!url.is_empty()).then_some(url)
+}
+
+
 fn profile_face_with(
     account: &crate::account::Account,
     cache: &Path,
@@ -183,7 +209,8 @@ fn profile_face_with(
         .skin
         .as_ref()
         .map(|(url, _)| url.clone())
-        .or_else(|| session_skin(&account.uuid, cache, fetch));
+        .or_else(|| session_skin(&account.uuid, cache, fetch))
+        .or_else(|| ely_skin(&account.name, cache, fetch));
     if let Some(url) = &url {
         // Public Minecraft texture URLs only; never send credentials to a skin host.
         let texture = url

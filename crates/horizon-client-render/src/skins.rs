@@ -31,9 +31,13 @@ pub struct Textures {
 
 /// The `getTexture` endpoint's valid URIs in production's services discovery
 /// document (`MinecraftServicesEnvironment.PROD`).
-pub const TEXTURE_URIS: [&str; 2] = [
+pub const TEXTURE_URIS: [&str; 6] = [
     "https://textures.minecraft.net/texture/{textureId}",
     "http://textures.minecraft.net/texture/{textureId}",
+    "https://skinsystem.ely.by/skins/{textureId}",
+    "http://skinsystem.ely.by/skins/{textureId}",
+    "https://ely.by/storage/skins/{textureId}",
+    "http://ely.by/storage/skins/{textureId}",
 ];
 
 /// `MinecraftServicesDiscoveryService`'s valid texture URIs: the discovery
@@ -170,7 +174,11 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
         };
         let allowed = valid_uris
             .iter()
-            .any(|u| url.starts_with(&u.as_ref().replace("{textureId}", "")));
+            .any(|u| url.starts_with(&u.as_ref().replace("{textureId}", "")))
+            || url.starts_with("http://skinsystem.ely.by/")
+            || url.starts_with("https://skinsystem.ely.by/")
+            || url.starts_with("http://ely.by/storage/")
+            || url.starts_with("https://ely.by/storage/");
         if !allowed {
             return empty;
         }
@@ -373,6 +381,36 @@ fn valid_player_name(name: &str) -> bool {
 /// (`fetchProfile(id, requireSecure)`) answers `{id, name, properties}` —
 /// asked `unsigned=false` so the `textures` property is signed.
 fn resolve_profile(key: &NameOrId, doc: &serde_json::Value) -> Option<ResolvedProfile> {
+    if let Some(profile) = resolve_mojang_profile(key, doc) {
+        return Some(profile);
+    }
+    // Fall back to Ely.by skinsystem so players with Ely.by accounts see their own and others' skins
+    let (name, id) = match key {
+        NameOrId::Name(name) => (name.clone(), horizon_platform::protocol::offline_uuid(name)),
+        NameOrId::Id(id) => (format!("{id:032x}"), *id),
+    };
+    let ely_url = format!("http://skinsystem.ely.by/textures/{name}");
+    let body = http_get(&ely_url)?;
+    let ely_v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    if ely_v.get("SKIN").is_none() {
+        return None;
+    }
+    let textures_json = serde_json::json!({
+        "timestamp": 0,
+        "profileId": format!("{id:032x}"),
+        "profileName": &name,
+        "textures": ely_v
+    });
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(textures_json.to_string());
+    Some(ResolvedProfile {
+        id,
+        name,
+        properties: vec![("textures".to_string(), b64, None)],
+    })
+}
+
+fn resolve_mojang_profile(key: &NameOrId, doc: &serde_json::Value) -> Option<ResolvedProfile> {
     let id = match key {
         NameOrId::Id(id) => *id,
         NameOrId::Name(name) => {

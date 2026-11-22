@@ -328,6 +328,177 @@ fn refresh_ms(ep: &Endpoints, client_id: &str, refresh: &str) -> Result<MsTokens
     ms_tokens(status, &v)
 }
 
+// ----- Ely.by OAuth2 device-code flow & skins ----------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct ElyTokens {
+    pub access: String,
+    pub refresh: String,
+    pub expires_in: u64,
+}
+
+pub enum PollEly {
+    Pending,
+    SlowDown,
+    Done(ElyTokens),
+}
+
+pub fn ely_device_code() -> Result<DeviceCode, String> {
+    let (status, v) = send(
+        request_to("POST", "https://account.ely.by/api/oauth2/v1/devicecode"),
+        Some(Body::Form(vec![
+            ("client_id", "pineconemc"),
+            ("scope", "account_info offline_access minecraft_server_session"),
+        ])),
+        "Ely.by",
+    )?;
+    match (
+        status,
+        str_field(&v, "user_code"),
+        str_field(&v, "device_code"),
+    ) {
+        (200, Some(user_code), Some(device_code)) => {
+            let verification_uri = str_field(&v, "verification_uri_complete")
+                .or_else(|| str_field(&v, "verification_uri"))
+                .unwrap_or_else(|| "https://account.ely.by/code".into());
+            let interval = v
+                .get("interval")
+                .and_then(Value::as_u64)
+                .unwrap_or(5)
+                .clamp(1, 60);
+            let expires_at = now().saturating_add(
+                v.get("expires_in")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(600)
+                    .min(3600),
+            );
+            Ok(DeviceCode {
+                user_code,
+                verification_uri,
+                interval,
+                expires_at,
+                device_code,
+            })
+        }
+        _ => Err(oauth_error_ely(&v)),
+    }
+}
+
+pub fn poll_ely(code: &DeviceCode) -> Result<PollEly, String> {
+    let (status, v) = send(
+        request_to("POST", "https://account.ely.by/api/oauth2/v1/token"),
+        Some(Body::Form(vec![
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("client_id", "pineconemc"),
+            ("device_code", &code.device_code),
+        ])),
+        "Ely.by",
+    )?;
+    match v.get("error").and_then(Value::as_str) {
+        Some("authorization_pending") => return Ok(PollEly::Pending),
+        Some("slow_down") => return Ok(PollEly::SlowDown),
+        _ => {}
+    }
+    match (status, str_field(&v, "access_token")) {
+        (200, Some(access)) => {
+            let refresh = str_field(&v, "refresh_token").unwrap_or_default();
+            let expires_in = v.get("expires_in").and_then(Value::as_u64).unwrap_or(86400);
+            Ok(PollEly::Done(ElyTokens {
+                access,
+                refresh,
+                expires_in,
+            }))
+        }
+        _ => Err(oauth_error_ely(&v)),
+    }
+}
+
+fn oauth_error_ely(v: &Value) -> String {
+    match v.get("error").and_then(Value::as_str) {
+        Some("access_denied") => "Sign-in was declined in Ely.by.".into(),
+        Some("expired_token") => "The sign-in code expired. Start again.".into(),
+        Some(other) => format!("Ely.by sign-in failed ({other})."),
+        None => "Ely.by sign-in failed.".into(),
+    }
+}
+
+pub fn wait_for_ely_sign_in(
+    code: &DeviceCode,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ElyTokens, String> {
+    let mut interval = code.interval;
+    loop {
+        let until = std::time::Instant::now() + Duration::from_secs(interval);
+        while std::time::Instant::now() < until {
+            if cancelled() {
+                return Err("Sign-in cancelled.".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if now() >= code.expires_at {
+            return Err("The sign-in code expired. Start again.".into());
+        }
+        match poll_ely(code)? {
+            PollEly::Pending => {}
+            PollEly::SlowDown => interval = interval.saturating_add(5),
+            PollEly::Done(tokens) => return Ok(tokens),
+        }
+    }
+}
+
+pub fn ely_profile(access_token: &str) -> Result<Account, String> {
+    let (status, v) = send(
+        bearer(
+            request_to("GET", "https://account.ely.by/api/account/v1/info"),
+            access_token,
+        ),
+        None,
+        "Ely.by",
+    )?;
+    if status != 200 {
+        return Err("Could not fetch Ely.by profile.".into());
+    }
+    let username = str_field(&v, "username")
+        .ok_or_else(|| "Missing username in Ely.by response".to_string())?;
+    let raw_uuid = str_field(&v, "uuid").unwrap_or_else(|| format!("ely_{username}"));
+    let uuid = raw_uuid.replace('-', "");
+
+    let (skin, cape) = match send(
+        request_to("GET", &format!("http://skinsystem.ely.by/textures/{username}")),
+        None,
+        "Ely.by Skins",
+    ) {
+        Ok((200, skin_val)) => {
+            let skin_url = skin_val
+                .get("SKIN")
+                .and_then(|s| s.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let model = skin_val
+                .get("SKIN")
+                .and_then(|s| s.get("metadata"))
+                .and_then(|m| m.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("classic")
+                .to_string();
+            let cape_url = skin_val
+                .get("CAPE")
+                .and_then(|c| c.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (skin_url.map(|u| (u, model)), cape_url)
+        }
+        _ => (None, None),
+    };
+
+    Ok(Account {
+        uuid,
+        name: username,
+        skin,
+        cape,
+    })
+}
+
 // ----- Xbox Live, XSTS, Minecraft ----------------------------------------------------------------
 
 /// The XSTS `XErr` codes, as the official launcher explains them.
@@ -1898,11 +2069,38 @@ impl Accounts {
             return Err("Player name must be between 1 and 16 characters".into());
         }
         let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(clean));
+        let (skin, cape) = match send(
+            request_to("GET", &format!("http://skinsystem.ely.by/textures/{clean}")),
+            None,
+            "Ely.by Skins",
+        ) {
+            Ok((200, skin_val)) => {
+                let skin_url = skin_val
+                    .get("SKIN")
+                    .and_then(|s| s.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let model = skin_val
+                    .get("SKIN")
+                    .and_then(|s| s.get("metadata"))
+                    .and_then(|m| m.get("model"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("classic")
+                    .to_string();
+                let cape_url = skin_val
+                    .get("CAPE")
+                    .and_then(|c| c.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                (skin_url.map(|u| (u, model)), cape_url)
+            }
+            _ => (None, None),
+        };
         let account = Account {
             uuid: uuid.clone(),
             name: clean.to_string(),
-            skin: None,
-            cape: None,
+            skin,
+            cape,
         };
         let secrets = Secrets {
             refresh_token: String::new(),
@@ -2418,6 +2616,60 @@ impl SignIn {
     pub fn cancel(&self) {
         self.cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn start_ely() -> Self {
+        use std::sync::atomic::Ordering;
+        let state = std::sync::Arc::new(Mutex::new(SignInState::Starting));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_state, thread_cancel) = (state.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let set = |s| *thread_state.lock().unwrap() = s;
+            let result = (|| {
+                let code = ely_device_code()?;
+                let verify_url = code.verification_uri.clone();
+                #[cfg(target_os = "linux")]
+                let _ = std::process::Command::new("xdg-open").arg(&verify_url).spawn();
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("open").arg(&verify_url).spawn();
+                #[cfg(target_os = "windows")]
+                let _ = std::process::Command::new("cmd").args(["/c", "start", &verify_url]).spawn();
+
+                set(SignInState::Code(code.clone()));
+                let tokens = wait_for_ely_sign_in(&code, &|| {
+                    thread_cancel.load(Ordering::Relaxed)
+                })?;
+                let progress = |phase| set(SignInState::Working(phase));
+                progress(session::Phase::Profile);
+                let account = ely_profile(&tokens.access)?;
+                let secrets = Secrets {
+                    refresh_token: tokens.refresh,
+                    sign_in_required: false,
+                    minecraft_token: format!("ely:{}", tokens.access),
+                    minecraft_expires_at: now().saturating_add(tokens.expires_in),
+                    xuid: None,
+                    owns: true,
+                };
+                progress(session::Phase::Queued);
+                let store = store();
+                let _operation = session::lock(store)?;
+                let mut accounts = Accounts::load();
+                accept_sign_in(
+                    &mut accounts,
+                    store,
+                    None,
+                    account.clone(),
+                    &secrets,
+                    &|| thread_cancel.load(Ordering::Relaxed),
+                    &progress,
+                )?;
+                progress(session::Phase::Saving);
+                accounts.save()?;
+                Ok(account)
+            })();
+            set(SignInState::Done(result));
+        });
+        Self { state, cancel }
     }
 }
 
