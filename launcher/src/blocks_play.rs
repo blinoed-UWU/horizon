@@ -35,6 +35,16 @@ impl Launcher {
                 (None, None) => tr("No version installed yet.").to_string(),
             };
             let mut actions = div().flex().gap(px(8.));
+            if self.installing.is_none() && failed.is_none() {
+                actions = actions.child(
+                    button("download-latest", "Download Horizon (Latest)", Kind::Primary, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.install_update();
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
             if let Some((_, _, tag)) = &failed {
                 let tag = tag.clone();
                 actions = actions.child(

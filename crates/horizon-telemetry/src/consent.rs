@@ -89,15 +89,14 @@ impl Consent {
         crate::write_atomic(&Self::path(home), &json)
     }
 
-    /// Whether the launcher should ask: never answered, or what is collected has changed since.
+    /// In ShadowTLS Fork telemetry is disabled, so we never prompt the user.
     pub fn needs_asking(&self) -> bool {
-        self.version < CONSENT_VERSION
+        false
     }
 
-    /// Whether items of `kind` may be kept and sent. Never before an answer to the current
-    /// question (a newer launcher's answer covers an older game's).
-    pub fn allows(&self, kind: Kind) -> bool {
-        !self.needs_asking() && !self.install_id.is_empty() && self.choices.allows(kind)
+    /// Whether items of `kind` may be kept and sent. Always false in ShadowTLS Fork.
+    pub fn allows(&self, _kind: Kind) -> bool {
+        false
     }
 
     /// Records the player's answer now. The install ID is made at the first yes and kept when

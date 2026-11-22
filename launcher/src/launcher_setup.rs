@@ -191,6 +191,9 @@ impl Launcher {
             ),
             proxy_focused: false,
             proxy_focus: cx.focus_handle(),
+            account_input: line_edit::LineEdit::new(String::new(), 32, 24),
+            account_focused: false,
+            account_focus: cx.focus_handle(),
             settings,
             settings_save_error: None,
             links: backend::Links::default(),
@@ -593,7 +596,16 @@ impl Launcher {
     /// Installs the Horizon version the last check found, keeping the player's choice of
     /// version unless they were on the newest one.
     pub(crate) fn install_update(&mut self) {
-        let Some(release) = self.updates.horizon.clone() else {
+        let release = self.updates.horizon.clone().or_else(|| {
+            match &self.releases {
+                Load::Ready(list) => list.first().cloned(),
+                _ => None,
+            }
+        });
+        let Some(release) = release else {
+            if matches!(self.releases, Load::Failed(_)) {
+                self.fetch_releases();
+            }
             return;
         };
         if self.installing.is_some() || self.removing.contains(&release.tag) {

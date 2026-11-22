@@ -6,8 +6,17 @@ impl Launcher {
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
         match self.accounts.selected() {
-            Some(a) => (a.name.clone(), tr("Microsoft account")),
-            None => (String::new(), tr("Sign in with Microsoft")),
+            Some(a) => {
+                let kind = match account::secrets_in(account::store(), &a.uuid) {
+                    Some(s) if s.minecraft_token.starts_with("ely:") => "Ely.by",
+                    Some(s) if s.minecraft_token.starts_with("offline:") => "Offline",
+                    Some(s) if s.minecraft_token.starts_with("custom:") => "Custom",
+                    Some(_) => "Microsoft",
+                    None => "Offline",
+                };
+                (a.name.clone(), kind)
+            }
+            None => (tr("ShadowTLS").to_string(), "Offline"),
         }
     }
 
@@ -15,7 +24,10 @@ impl Launcher {
         let mut accounts = Accounts::load();
         let done = accounts.play_as(uuid).and_then(|()| accounts.save());
         match done {
-            Ok(()) => self.accounts = accounts,
+            Ok(()) => {
+                self.accounts = accounts;
+                self.load_profile_heads();
+            }
             Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
         }
         self.account_menu = false;
@@ -23,10 +35,20 @@ impl Launcher {
 
     /// Everyone the player can play as (each account's UUID and name), with how each signs in.
     pub(super) fn players(&self) -> Vec<(String, String, &'static str)> {
+        let store = account::store();
         self.accounts
             .accounts
             .iter()
-            .map(|a| (a.uuid.clone(), a.name.clone(), tr("Microsoft")))
+            .map(|a| {
+                let kind = match account::secrets_in(store, &a.uuid) {
+                    Some(s) if s.minecraft_token.starts_with("ely:") => "Ely.by",
+                    Some(s) if s.minecraft_token.starts_with("offline:") => "Offline",
+                    Some(s) if s.minecraft_token.starts_with("custom:") => "Custom",
+                    Some(_) => "Microsoft",
+                    None => "Offline",
+                };
+                (a.uuid.clone(), a.name.clone(), kind)
+            })
             .collect()
     }
 

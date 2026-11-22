@@ -167,6 +167,129 @@ impl Launcher {
         } else {
             action.map(|a| div().mt(px(20.)).child(a).into_any_element())
         };
+        let focused = self.account_focused;
+        let field = div()
+            .id("account_input")
+            .track_focus(&self.account_focus)
+            .flex()
+            .items_center()
+            .flex_1()
+            .h(px(38.))
+            .px(px(12.))
+            .overflow_hidden()
+            .rounded(px(radius::CONTROL))
+            .bg(white(if focused { 0.12 } else { 0.07 }))
+            .border_1()
+            .border_color(white(if focused { 0.3 } else { ui::edge::REST }))
+            .font_family(horizon_theme::glass::FONT)
+            .text_size(px(14.))
+            .cursor_text()
+            .child(line_edit::content(
+                &self.account_input,
+                &t,
+                focused,
+                false,
+                false,
+                tr("Player name (e.g. Steve)"),
+            ))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                window.focus(&this.account_focus, cx);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match line_edit::handle(&mut this.account_input, ev, cx) {
+                    line_edit::Key::Pass => return,
+                    line_edit::Key::Escape => window.blur(cx),
+                    line_edit::Key::Enter => {
+                        let name = this.account_input.text().trim().to_string();
+                        if !name.is_empty() {
+                            if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
+                                let uuid = acc.uuid.clone();
+                                this.play_as(&uuid);
+                                this.account_input.set(String::new());
+                                this.load_profile_heads();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let field = line_edit::mouse(field, cx, |this| &mut this.account_input);
+
+        let add_offline_btn = ui::button(
+            "btn-add-offline".into(),
+            tr("Add Offline").into(),
+            Kind::Primary,
+            &t,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            let name = this.account_input.text().trim().to_string();
+            if !name.is_empty() {
+                if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
+                    let uuid = acc.uuid.clone();
+                    this.play_as(&uuid);
+                    this.account_input.set(String::new());
+                    this.load_profile_heads();
+                }
+            }
+            cx.notify();
+        }));
+
+        let add_ely_btn = ui::button(
+            "btn-add-ely".into(),
+            tr("Add Ely.by").into(),
+            Kind::Ghost,
+            &t,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            let name = this.account_input.text().trim().to_string();
+            if !name.is_empty() {
+                if let Ok(acc) = this.accounts.add_ely(account::store(), &name, None) {
+                    let uuid = acc.uuid.clone();
+                    this.play_as(&uuid);
+                    this.account_input.set(String::new());
+                    this.load_profile_heads();
+                }
+            }
+            cx.notify();
+        }));
+
+        let quick_add = div()
+            .mt(px(20.))
+            .p(px(16.))
+            .rounded(px(radius::ROW))
+            .bg(white(0.06))
+            .border_1()
+            .border_color(white(ui::edge::REST))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .text_color(white(ink::FULL))
+                    .child(tr("Quick Add Account (Offline / Ely.by)")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .child(field),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .child(add_offline_btn)
+                    .child(add_ely_btn),
+            );
+
         div()
             .flex()
             .flex_col()
@@ -178,6 +301,7 @@ impl Launcher {
             .when(has_accounts, |d| {
                 d.child(rows.mx(px(-16.)).mt(px(-16.)).mb(px(16.)))
             })
+            .child(quick_add)
             .child(microsoft::logo(36.))
             .child(
                 div()
@@ -196,19 +320,6 @@ impl Launcher {
                     .child(note),
             )
             .children(button)
-            .when(!configured, |d| {
-                d.child(
-                    div()
-                        .mt(px(16.))
-                        .p(px(14.))
-                        .rounded(px(radius::ROW))
-                        .bg(white(0.06))
-                        .child(
-                            ui::text(13., FontWeight::MEDIUM, 0.85)
-                                .child("🎮 Offline & Ely.by mode enabled. Switch profiles in the list above, or add new ones anytime via CLI: horizon-launcher account offline <name>")
-                        )
-                )
-            })
             .when(configured, |d| {
                 d.child(
                     ui::text(12., FontWeight::NORMAL, 0.45)

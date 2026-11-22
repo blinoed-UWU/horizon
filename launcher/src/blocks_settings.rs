@@ -594,6 +594,98 @@ impl Launcher {
         let t = self.theme;
         let (mut rows, mut n) = self.microsoft_rows(cx);
         n += 1;
+        let focused = self.account_focused;
+        let field = div()
+            .id("account_input_classic")
+            .track_focus(&self.account_focus)
+            .flex()
+            .items_center()
+            .w(px(180.))
+            .h(px(30.))
+            .px(px(10.))
+            .overflow_hidden()
+            .border_2()
+            .border_color(if focused { t.accent } else { t.outline })
+            .bg(t.well)
+            .font_family(theme::MONO)
+            .text_size(px(12.))
+            .cursor_text()
+            .child(line_edit::content(
+                &self.account_input,
+                &t,
+                focused,
+                false,
+                false,
+                tr("Player name"),
+            ))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                window.focus(&this.account_focus, cx);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match line_edit::handle(&mut this.account_input, ev, cx) {
+                    line_edit::Key::Pass => return,
+                    line_edit::Key::Escape => window.blur(cx),
+                    line_edit::Key::Enter => {
+                        let name = this.account_input.text().trim().to_string();
+                        if !name.is_empty() {
+                            if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
+                                let uuid = acc.uuid.clone();
+                                this.play_as(&uuid);
+                                this.account_input.set(String::new());
+                                this.load_profile_heads();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let field = line_edit::mouse(field, cx, |this| &mut this.account_input);
+        let add_offline = button("btn-add-off", "Add Offline", Kind::Primary, &t).on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                let name = this.account_input.text().trim().to_string();
+                if !name.is_empty() {
+                    if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
+                        let uuid = acc.uuid.clone();
+                        this.play_as(&uuid);
+                        this.account_input.set(String::new());
+                        this.load_profile_heads();
+                    }
+                }
+                cx.notify();
+            }),
+        );
+        let add_ely = button("btn-add-ely", "Add Ely.by", Kind::Ghost, &t).on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                let name = this.account_input.text().trim().to_string();
+                if !name.is_empty() {
+                    if let Ok(acc) = this.accounts.add_ely(account::store(), &name, None) {
+                        let uuid = acc.uuid.clone();
+                        this.play_as(&uuid);
+                        this.account_input.set(String::new());
+                        this.load_profile_heads();
+                    }
+                }
+                cx.notify();
+            }),
+        );
+        let adder = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(field)
+            .child(add_offline)
+            .child(add_ely);
+        rows = rows.child(index_row(
+            n,
+            "Add account (Offline / Ely.by)",
+            Some(div().child(tr("Type any nickname to play offline or with Ely.by skins/cape.")).into_any_element()),
+            Some(adder.into_any_element()),
+            &t,
+        ));
+        n += 1;
         let (title, detail, action) = self.sign_in_parts(cx);
         rows = rows.child(index_row(
             n,
@@ -618,21 +710,12 @@ impl Launcher {
             let mut actions = div().flex().gap(px(4.));
             if plays {
                 actions = actions.child(
-                    button(format!("offline-{i}"), "Play offline", Kind::Ghost, &t).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let mut accounts = Accounts::load();
-                            accounts.selected = None;
-                            if accounts.save().is_ok() {
-                                this.accounts = accounts;
-                            }
-                            cx.notify();
-                        }),
-                    ),
+                    disabled(button(format!("active-{i}"), "Active", Kind::Ghost, &t))
                 );
             } else {
                 let uuid = uuid.clone();
                 actions = actions.child(
-                    button(format!("select-{i}"), "Play as", Kind::Secondary, &t).on_click(
+                    button(format!("select-{i}"), "Switch to", Kind::Primary, &t).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.play_as(&uuid);
                             cx.notify();
@@ -657,31 +740,37 @@ impl Launcher {
             let needs_sign_in =
                 status.is_some_and(|s| s.state == account::session::State::SignInRequired);
             let refresh_id = uuid.clone();
-            let refresh = button(
-                format!("refresh-{i}"),
-                if busy {
-                    "Checking…"
-                } else if needs_sign_in {
-                    "Sign in again"
-                } else {
-                    "Refresh"
-                },
-                Kind::Ghost,
-                &t,
-            );
-            actions = actions.child(if busy {
-                disabled(refresh)
-            } else {
-                refresh.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if needs_sign_in {
-                        this.re_sign_in(&refresh_id);
+            let is_offline = match account::secrets_in(account::store(), &a.uuid) {
+                Some(s) => s.minecraft_token.starts_with("offline:") || s.minecraft_token.starts_with("ely:"),
+                None => true,
+            };
+            if !is_offline {
+                let refresh = button(
+                    format!("refresh-{i}"),
+                    if busy {
+                        "Checking…"
+                    } else if needs_sign_in {
+                        "Sign in again"
                     } else {
-                        this.refresh_account(refresh_id.clone());
-                    }
-                    cx.notify();
-                }))
-            });
-            let sign_out = button(format!("sign-out-{i}"), "Sign out", Kind::Ghost, &t);
+                        "Refresh"
+                    },
+                    Kind::Ghost,
+                    &t,
+                );
+                actions = actions.child(if busy {
+                    disabled(refresh)
+                } else {
+                    refresh.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if needs_sign_in {
+                            this.re_sign_in(&refresh_id);
+                        } else {
+                            this.refresh_account(refresh_id.clone());
+                        }
+                        cx.notify();
+                    }))
+                });
+            }
+            let sign_out = button(format!("sign-out-{i}"), "Remove", Kind::Ghost, &t);
             actions = actions.child(if busy {
                 disabled(sign_out)
             } else {
@@ -707,16 +796,24 @@ impl Launcher {
                 }))
             });
             n += 1;
+            let kind = match account::secrets_in(account::store(), &a.uuid) {
+                Some(s) if s.minecraft_token.starts_with("ely:") => "Ely.by account",
+                Some(s) if s.minecraft_token.starts_with("offline:") => "Offline account",
+                Some(s) if s.minecraft_token.starts_with("custom:") => "Custom account",
+                Some(_) => "Microsoft account",
+                None => "Offline account",
+            };
+            let subtitle = if plays {
+                format!("{kind} · {}", tr("Active"))
+            } else {
+                kind.to_string()
+            };
             rows = rows.child(account_row(
                 Some(self.profile_heads.draw(Some(&a.uuid), 32., self.scale, &t)),
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
-                            "Microsoft account · plays"
-                        } else {
-                            "Microsoft account"
-                        }))
+                        .child(tr(&subtitle).to_string())
                         .child(account_status_line(status, progress, &t))
                         .when(!busy, |row| {
                             row.when_some(status.filter(|s| s.message != s.label()), |row, s| {
