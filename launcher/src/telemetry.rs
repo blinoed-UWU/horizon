@@ -354,12 +354,9 @@ pub fn label(kind: Kind) -> &'static str {
     SWITCHES.iter().find(|s| s.0 == kind).map_or("", |s| s.1)
 }
 
-/// Sends what is waiting, if there is a server and the player allows it.
+/// Sends what is waiting: disabled in ShadowTLS Fork.
 pub fn send() -> Flush {
-    match horizon_telemetry::endpoint() {
-        Some(url) => upload::flush(&home(), &url),
-        None => Flush::Nothing,
-    }
+    Flush::Nothing
 }
 
 /// [`send`] on its own thread, at start and when the window closes.

@@ -142,6 +142,20 @@ enum AccountCmd {
     },
     /// Play as this account
     Select { who: String },
+    /// Add an offline account with any nickname (e.g. ShadowTLS)
+    Offline { name: String },
+    /// Add an Ely.by account with your Ely nickname / skin
+    Ely {
+        name: String,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Add a custom authentication account
+    Custom {
+        name: String,
+        #[arg(long)]
+        auth: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2107,6 +2121,19 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             accounts.play_as(&a.uuid)?;
             accounts.save()?;
             println!("The game plays as {}.", a.name);
+        }
+        AccountCmd::Offline { name } => {
+            let account = accounts.add_offline(account::store(), &name)?;
+            println!("Added offline account: {} (UUID: {}) and selected for play.", account.name, account.uuid);
+        }
+        AccountCmd::Ely { name, token } => {
+            let account = accounts.add_ely(account::store(), &name, token.as_deref())?;
+            println!("Added Ely.by account: {} (UUID: {}) and selected for play.", account.name, account.uuid);
+        }
+        AccountCmd::Custom { name, auth } => {
+            let custom_auth = auth.unwrap_or_else(|| "custom".into());
+            let account = accounts.add_custom(account::store(), &name, &custom_auth)?;
+            println!("Added custom account: {} (UUID: {}) and selected for play.", account.name, account.uuid);
         }
     }
     Ok(())

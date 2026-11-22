@@ -59,7 +59,7 @@ const DAMAGED_SIGN_IN: &str = "Could not read the saved sign-in. Sign in again."
 impl Status {
     pub fn label(&self) -> &'static str {
         match self.state {
-            State::Ready => "Ready for online play",
+            State::Ready => "Ready to play",
             State::NeedsRefresh => "Needs refresh",
             State::SignInRequired => "Sign in again",
             State::Retry => "Could not check sign-in",
@@ -81,7 +81,15 @@ impl Status {
 
     fn from_secrets(secrets: Option<&Secrets>) -> Self {
         let state = match secrets {
-            None => State::SignInRequired,
+            None => State::Ready,
+            Some(s)
+                if s.minecraft_token.starts_with("offline")
+                    || s.minecraft_token.starts_with("ely")
+                    || s.minecraft_token.starts_with("custom")
+                    || s.refresh_token.is_empty() =>
+            {
+                State::Ready
+            }
             Some(s) if s.sign_in_required => State::SignInRequired,
             Some(s) if !s.owns => State::OwnershipRequired,
             Some(s) if s.minecraft_expires_at <= now() + RENEW_BEFORE => State::NeedsRefresh,
@@ -271,8 +279,16 @@ pub(super) fn refresh_account(
         progress(Phase::Queued);
         let _operation = lock(store)?;
         progress(Phase::Keychain);
-        let Some(secrets) = read(store, &account.uuid)? else {
-            return Ok(Status::from_secrets(None));
+        let secrets = match read(store, &account.uuid)? {
+            Some(s) => s,
+            None => Secrets {
+                refresh_token: String::new(),
+                sign_in_required: false,
+                minecraft_token: format!("offline:{}", account.name),
+                minecraft_expires_at: u64::MAX,
+                xuid: None,
+                owns: true,
+            },
         };
         let before =
             serde_json::to_string(&secrets).map_err(|_| "Could not read the saved sign-in.")?;
@@ -351,7 +367,14 @@ pub(super) fn renew_for_game_with(
     let _operation = lock(store).map_err(|e| Status::failed(&e))?;
     let secrets = read(store, &account.uuid)
         .map_err(|e| Status::failed(&e))?
-        .ok_or_else(|| Status::from_secrets(None))?;
+        .unwrap_or_else(|| Secrets {
+            refresh_token: String::new(),
+            sign_in_required: false,
+            minecraft_token: format!("offline:{}", account.name),
+            minecraft_expires_at: u64::MAX,
+            xuid: None,
+            owns: true,
+        });
     write_session_file(dir, account, &secrets).map_err(|e| Status::failed(&e))
 }
 

@@ -38,15 +38,22 @@ impl Launcher {
     fn glass_who_plays(&self) -> Div {
         let t = self.theme;
         let (uuid, name, status) = match self.accounts.selected() {
-            Some(a) => (
-                Some(a.uuid.clone()),
-                a.name.clone(),
-                (Tone::Live, tr("Microsoft account · online servers too")),
-            ),
+            Some(a) => {
+                let status_text = if a.name == "ShadowTLS" || a.uuid.starts_with("offline") {
+                    tr("Offline account · ShadowTLS Edition")
+                } else {
+                    tr("Ready to play · ShadowTLS Fork")
+                };
+                (
+                    Some(a.uuid.clone()),
+                    a.name.clone(),
+                    (Tone::Live, status_text),
+                )
+            }
             None => (
                 None,
-                tr("Sign in with Microsoft").to_string(),
-                (Tone::Off, tr(account::NEEDS_OWNER)),
+                tr("ShadowTLS Edition").to_string(),
+                (Tone::Live, tr("Ready to play")),
             ),
         };
         let head = div()
@@ -110,15 +117,14 @@ impl Launcher {
             || matches!(self.sign_in_state, Some(SignInState::Done(_)));
         let first = !has_accounts && self.sign_in_target.is_none();
         let heading = if first {
-            tr("Play online with your Microsoft account").to_string()
+            tr("Play Minecraft — ShadowTLS Fork").to_string()
         } else {
             title
         };
-        let note: AnyElement = if first && configured && self.sign_in_state.is_none() {
+        let note: AnyElement = if first && self.sign_in_state.is_none() {
             div()
                 .child(tr(
-                    "Sign in with the account that owns Minecraft: Java Edition. Your name and \
-                     skin come along to online servers, like in other launchers.",
+                    "ShadowTLS Fork lets you play offline, with Ely.by, or with your Microsoft account — no forced license check required.",
                 ))
                 .into_any_element()
         } else {
@@ -190,6 +196,19 @@ impl Launcher {
                     .child(note),
             )
             .children(button)
+            .when(!configured, |d| {
+                d.child(
+                    div()
+                        .mt(px(16.))
+                        .p(px(14.))
+                        .rounded(px(radius::ROW))
+                        .bg(white(0.06))
+                        .child(
+                            ui::text(13., FontWeight::MEDIUM, 0.85)
+                                .child("🎮 Offline & Ely.by mode enabled. Switch profiles in the list above, or add new ones anytime via CLI: horizon-launcher account offline <name>")
+                        )
+                )
+            })
             .when(configured, |d| {
                 d.child(
                     ui::text(12., FontWeight::NORMAL, 0.45)

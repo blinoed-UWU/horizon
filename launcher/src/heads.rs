@@ -189,9 +189,12 @@ fn profile_face_with(
         let texture = url
             .strip_prefix("https://textures.minecraft.net/texture/")
             .or_else(|| url.strip_prefix("http://textures.minecraft.net/texture/"));
-        if texture
+        let is_texture = texture
             .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+            || url.starts_with("https://textures.minecraft.net/")
+            || url.starts_with("http://textures.minecraft.net/")
+            || url.contains("ely.by");
+        if is_texture {
             let file = cache.join(format!("{:x}.png", Sha1::digest(url.as_bytes())));
             if let Some(face) = std::fs::read(&file)
                 .ok()

@@ -731,17 +731,11 @@ impl Launcher {
     /// About's version line, with a button that copies it (for a bug report).
     fn version_row(&self, t: &Theme) -> Div {
         let nightly = tr("Nightly").to_string();
-        let line = trf(
-            "Launcher {launcher}, game {game}",
-            &[
-                ("launcher", env!("CARGO_PKG_VERSION")),
-                (
-                    "game",
-                    self.settings.selected.as_deref().unwrap_or(&nightly),
-                ),
-            ],
-        )
-        .to_string();
+        let line = format!(
+            "Launcher {} (Fork by ShadowTLS | TG: @Phant0mNight), game {}",
+            env!("CARGO_PKG_VERSION"),
+            self.settings.selected.as_deref().unwrap_or(&nightly),
+        );
         let copied = line.clone();
         index_row(
             0,

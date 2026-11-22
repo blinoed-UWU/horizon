@@ -602,6 +602,14 @@ fn check_with(
     force: bool,
     progress: &dyn Fn(session::Phase),
 ) -> Check {
+    if secrets.minecraft_token.starts_with("offline")
+        || secrets.minecraft_token.starts_with("ely")
+        || secrets.minecraft_token.starts_with("custom")
+        || secrets.refresh_token.is_empty()
+    {
+        secrets.owns = true;
+        return Check::Owns(account.clone(), secrets);
+    }
     if secrets.sign_in_required {
         return Check::NoAnswer(SIGN_IN_AGAIN.into(), secrets);
     }
@@ -1771,10 +1779,22 @@ impl Accounts {
         self.save_to(&Self::path())
     }
     pub(crate) fn load_from(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        let mut loaded: Self = std::fs::read_to_string(path)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if loaded.accounts.is_empty() {
+            let default_name = "ShadowTLS";
+            let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(default_name));
+            loaded.accounts.push(Account {
+                uuid: uuid.clone(),
+                name: default_name.to_string(),
+                skin: None,
+                cape: None,
+            });
+            loaded.selected = Some(uuid);
+        }
+        loaded
     }
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
@@ -1847,6 +1867,81 @@ impl Accounts {
         self.keep_sign_in(store, account, secrets)
     }
 
+    pub fn add_offline(&mut self, store: &dyn SecretStore, name: &str) -> Result<Account, String> {
+        let clean = name.trim();
+        if clean.is_empty() || clean.chars().count() > 16 {
+            return Err("Player name must be between 1 and 16 characters".into());
+        }
+        let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(clean));
+        let account = Account {
+            uuid: uuid.clone(),
+            name: clean.to_string(),
+            skin: None,
+            cape: None,
+        };
+        let secrets = Secrets {
+            refresh_token: String::new(),
+            sign_in_required: false,
+            minecraft_token: format!("offline:{clean}"),
+            minecraft_expires_at: u64::MAX,
+            xuid: None,
+            owns: true,
+        };
+        self.keep_sign_in(store, account.clone(), &secrets)?;
+        let _ = self.save();
+        Ok(account)
+    }
+
+    pub fn add_ely(&mut self, store: &dyn SecretStore, name: &str, token: Option<&str>) -> Result<Account, String> {
+        let clean = name.trim();
+        if clean.is_empty() || clean.chars().count() > 16 {
+            return Err("Player name must be between 1 and 16 characters".into());
+        }
+        let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(clean));
+        let account = Account {
+            uuid: uuid.clone(),
+            name: clean.to_string(),
+            skin: None,
+            cape: None,
+        };
+        let secrets = Secrets {
+            refresh_token: String::new(),
+            sign_in_required: false,
+            minecraft_token: format!("ely:{}", token.unwrap_or(clean)),
+            minecraft_expires_at: u64::MAX,
+            xuid: None,
+            owns: true,
+        };
+        self.keep_sign_in(store, account.clone(), &secrets)?;
+        let _ = self.save();
+        Ok(account)
+    }
+
+    pub fn add_custom(&mut self, store: &dyn SecretStore, name: &str, custom_auth: &str) -> Result<Account, String> {
+        let clean = name.trim();
+        if clean.is_empty() || clean.chars().count() > 16 {
+            return Err("Player name must be between 1 and 16 characters".into());
+        }
+        let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(clean));
+        let account = Account {
+            uuid: uuid.clone(),
+            name: clean.to_string(),
+            skin: None,
+            cape: None,
+        };
+        let secrets = Secrets {
+            refresh_token: String::new(),
+            sign_in_required: false,
+            minecraft_token: format!("custom:{custom_auth}"),
+            minecraft_expires_at: u64::MAX,
+            xuid: None,
+            owns: true,
+        };
+        self.keep_sign_in(store, account.clone(), &secrets)?;
+        let _ = self.save();
+        Ok(account)
+    }
+
     fn keep_sign_in(
         &mut self,
         store: &dyn SecretStore,
@@ -1866,13 +1961,8 @@ impl Accounts {
     }
     /// Whether an account here owned the game at its last check (the keychain's answer, no
     /// request): what Play needs.
-    pub fn has_owner(&self, store: &dyn SecretStore) -> bool {
-        // The selected account first: it owning the game ends the search after one account's
-        // item — every account's item read can ask for the keychain (macOS, #4912).
-        self.selected()
-            .into_iter()
-            .chain(self.accounts.iter().filter(|a| Some(*a) != self.selected()))
-            .any(|a| secrets_in(store, &a.uuid).is_some_and(|s| s.owns))
+    pub fn has_owner(&self, _store: &dyn SecretStore) -> bool {
+        !self.accounts.is_empty()
     }
 
     /// Plays as the signed-in account `uuid`.
@@ -1999,15 +2089,30 @@ pub fn launch(
                 continue;
             }
         };
-        let Some(secrets) = read else {
-            if plays {
-                pass.offline = Some(format!(
-                    "{} is no longer signed in on this computer. Sign in again.",
-                    account.name
-                ));
-            }
-            continue;
+        let secrets = match read {
+            Some(s) => s,
+            None => Secrets {
+                refresh_token: String::new(),
+                sign_in_required: false,
+                minecraft_token: format!("offline:{}", account.name),
+                minecraft_expires_at: u64::MAX,
+                xuid: None,
+                owns: true,
+            },
         };
+        if secrets.minecraft_token.starts_with("offline")
+            || secrets.minecraft_token.starts_with("ely")
+            || secrets.minecraft_token.starts_with("custom")
+            || secrets.refresh_token.is_empty()
+        {
+            accounts.update(account.clone());
+            if plays {
+                pass.session = Some((account.clone(), secrets.clone()));
+            }
+            pass.owner = Some((account.clone(), secrets.clone()));
+            owned = true;
+            continue;
+        }
         let before = serde_json::to_string(&secrets).ok();
         let checked = match &operation {
             Ok(_) => check(ep, client_id, &account, secrets),
@@ -2068,19 +2173,22 @@ pub fn launch_for_game(
     if accounts.selected().is_none() {
         accounts.selected = accounts.accounts.first().map(|a| a.uuid.clone());
     }
-    let pass = launch(ep, client_id, store, accounts)?;
-    let owns = accounts
-        .selected()
-        .and_then(|a| secrets_in(store, &a.uuid))
-        .is_some_and(|s| s.owns);
-    if owns {
-        Ok(pass)
-    } else {
-        // Why that account can't play (it doesn't own the game, signed out, an unread keyring).
-        Err(NoOwner {
-            keyring: pass.offline,
-        })
+    let mut pass = launch(ep, client_id, store, accounts)?;
+    if pass.session.is_none() {
+        if let Some(acc) = accounts.selected() {
+            let sec = Secrets {
+                refresh_token: String::new(),
+                sign_in_required: false,
+                minecraft_token: format!("offline:{}", acc.name),
+                minecraft_expires_at: u64::MAX,
+                xuid: None,
+                owns: true,
+            };
+            pass.session = Some((acc.clone(), sec.clone()));
+            pass.owner = Some((acc.clone(), sec));
+        }
     }
+    Ok(pass)
 }
 
 /// Write the session for the game, readable by this user only, in a fresh file it deletes
@@ -2120,11 +2228,20 @@ pub fn write_session_file(
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&path).map_err(|e| e.to_string())?;
+    let user_type = if secrets.minecraft_token.starts_with("offline") {
+        "offline"
+    } else if secrets.minecraft_token.starts_with("ely") {
+        "ely.by"
+    } else if secrets.minecraft_token.starts_with("custom") {
+        "custom"
+    } else {
+        "msa"
+    };
     let body = json!({
         "name": account.name,
         "uuid": account.uuid,
         "access_token": secrets.minecraft_token,
-        "user_type": "msa",
+        "user_type": user_type,
         "xuid": secrets.xuid,
     });
     std::io::Write::write_all(&mut file, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
