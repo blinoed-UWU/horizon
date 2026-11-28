@@ -31,14 +31,33 @@ pub struct Textures {
 
 /// The `getTexture` endpoint's valid URIs in production's services discovery
 /// document (`MinecraftServicesEnvironment.PROD`).
-pub const TEXTURE_URIS: [&str; 6] = [
+pub const TEXTURE_URIS: [&str; 10] = [
     "https://textures.minecraft.net/texture/{textureId}",
     "http://textures.minecraft.net/texture/{textureId}",
     "https://skinsystem.ely.by/skins/{textureId}",
     "http://skinsystem.ely.by/skins/{textureId}",
+    "https://skinsystem.ely.by/cloaks/{textureId}",
+    "http://skinsystem.ely.by/cloaks/{textureId}",
     "https://ely.by/storage/skins/{textureId}",
     "http://ely.by/storage/skins/{textureId}",
+    "https://ely.by/storage/cloaks/{textureId}",
+    "http://ely.by/storage/cloaks/{textureId}",
 ];
+
+/// Returns true if `url` points to a trusted Ely.by skin/cloak storage host.
+fn is_ely_texture_url(url: &str) -> bool {
+    url.starts_with("https://skinsystem.ely.by/")
+        || url.starts_with("http://skinsystem.ely.by/")
+        || url.starts_with("https://ely.by/storage/")
+        || url.starts_with("http://ely.by/storage/")
+}
+
+/// Checks whether `url` matches any pattern in `valid_uris`.
+fn is_allowed_texture_url(url: &str, valid_uris: &[impl AsRef<str>]) -> bool {
+    valid_uris
+        .iter()
+        .any(|u| url.starts_with(&u.as_ref().replace("{textureId}", "")))
+}
 
 /// `MinecraftServicesDiscoveryService`'s valid texture URIs: the discovery
 /// document's `profiles` / `getTexture` `validUris`, which
@@ -172,14 +191,7 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
         let Some(url) = texture.get("url").and_then(|u| u.as_str()) else {
             return empty;
         };
-        let allowed = valid_uris
-            .iter()
-            .any(|u| url.starts_with(&u.as_ref().replace("{textureId}", "")))
-            || url.starts_with("http://skinsystem.ely.by/")
-            || url.starts_with("https://skinsystem.ely.by/")
-            || url.starts_with("http://ely.by/storage/")
-            || url.starts_with("https://ely.by/storage/");
-        if !allowed {
+        if !is_allowed_texture_url(url, valid_uris) {
             return empty;
         }
         if kind == "SKIN" {
@@ -223,11 +235,7 @@ pub fn services_profile_textures(profile: &serde_json::Value) -> Textures {
     let skin = skin_entry
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .filter(|url| {
-            texture_uris()
-                .iter()
-                .any(|u| url.starts_with(&u.replace("{textureId}", "")))
-        })
+        .filter(|url| is_allowed_texture_url(url, texture_uris()))
         .map(str::to_owned);
     let slim = skin_entry
         .and_then(|t| t.get("variant"))
@@ -236,11 +244,7 @@ pub fn services_profile_textures(profile: &serde_json::Value) -> Textures {
     let cape = active("capes")
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .filter(|url| {
-            texture_uris()
-                .iter()
-                .any(|u| url.starts_with(&u.replace("{textureId}", "")))
-        })
+        .filter(|url| is_allowed_texture_url(url, texture_uris()))
         .map(str::to_owned);
     Textures {
         skin,
@@ -377,43 +381,93 @@ fn valid_player_name(name: &str) -> bool {
     name.encode_utf16().count() <= 16 && name.encode_utf16().all(|c| c > 32 && c < 127)
 }
 
+fn safe_ely_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// `fetchByNameOrId`: `getByName` answers `{id, name}`; `getProfileById`
 /// (`fetchProfile(id, requireSecure)`) answers `{id, name, properties}` —
 /// asked `unsigned=false` so the `textures` property is signed.
-fn resolve_profile(key: &NameOrId, doc: &serde_json::Value) -> Option<ResolvedProfile> {
-    if let Some(profile) = resolve_mojang_profile(key, doc) {
-        return Some(profile);
+/// Falls back to Ely.by even when Mojang discovery is unavailable.
+fn resolve_profile(key: &NameOrId, doc: Option<&serde_json::Value>) -> Option<ResolvedProfile> {
+    if let Some(doc) = doc {
+        if let Some(profile) = resolve_mojang_profile(key, doc) {
+            return Some(profile);
+        }
     }
-    // Fall back to Ely.by skinsystem so players with Ely.by accounts see their own and others' skins
-    let (name, id) = match key {
-        NameOrId::Name(name) => (name.clone(), horizon_platform::protocol::offline_uuid(name)),
-        NameOrId::Id(id) => (format!("{id:032x}"), *id),
-    };
-    let ely_url = format!("http://skinsystem.ely.by/textures/{name}");
-    let body = http_get(&ely_url)?;
-    let ely_v: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    if ely_v.get("SKIN").is_none() {
-        return None;
+    resolve_ely_profile(key)
+}
+
+fn resolve_ely_profile(key: &NameOrId) -> Option<ResolvedProfile> {
+    match key {
+        NameOrId::Id(id) => {
+            let url = format!("https://authserver.ely.by/session/profile/{id:032x}");
+            let body = http_get(&url)?;
+            let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+            let resolved_id = crate::auth::parse_uuid(v.get("id")?.as_str()?)?;
+            let name = v.get("name")?.as_str()?.to_owned();
+            let properties = v
+                .get("properties")
+                .and_then(|p| p.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|prop| {
+                            Some((
+                                prop.get("name")?.as_str()?.to_owned(),
+                                prop.get("value")?.as_str()?.to_owned(),
+                                prop.get("signature")
+                                    .and_then(|s| s.as_str())
+                                    .map(str::to_owned),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ResolvedProfile {
+                id: resolved_id,
+                name,
+                properties,
+            })
+        }
+        NameOrId::Name(name) => {
+            if !safe_ely_name(name) {
+                return None;
+            }
+            let id = horizon_protocol::crypto::offline_uuid(name);
+            let ely_url = format!("https://skinsystem.ely.by/textures/{name}");
+            let body = http_get(&ely_url)?;
+            let ely_v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+            if ely_v.get("SKIN").is_none() && ely_v.get("CAPE").is_none() {
+                return None;
+            }
+            let textures_json = serde_json::json!({
+                "timestamp": 0,
+                "profileId": format!("{id:032x}"),
+                "profileName": name,
+                "textures": ely_v
+            });
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(textures_json.to_string());
+            Some(ResolvedProfile {
+                id,
+                name: name.clone(),
+                properties: vec![("textures".to_string(), b64, None)],
+            })
+        }
     }
-    let textures_json = serde_json::json!({
-        "timestamp": 0,
-        "profileId": format!("{id:032x}"),
-        "profileName": &name,
-        "textures": ely_v
-    });
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(textures_json.to_string());
-    Some(ResolvedProfile {
-        id,
-        name,
-        properties: vec![("textures".to_string(), b64, None)],
-    })
 }
 
 fn resolve_mojang_profile(key: &NameOrId, doc: &serde_json::Value) -> Option<ResolvedProfile> {
     let id = match key {
         NameOrId::Id(id) => *id,
         NameOrId::Name(name) => {
+            if !safe_ely_name(name) {
+                return None;
+            }
             let url = crate::auth::endpoint(doc, "profiles", "getByName")?
                 .replace("{name}", &name.to_lowercase());
             let body = http_get(&url)?;
@@ -577,9 +631,8 @@ impl Resolver {
                     }
                 }
                 let _fetch = Fetch(active);
-                let resolved = crate::auth::discovery()
-                    .ok()
-                    .and_then(|doc| resolve_profile(&key, &doc));
+                let doc = crate::auth::discovery().ok();
+                let resolved = resolve_profile(&key, doc.as_deref());
                 let _ = send.send((key, resolved));
             });
         if spawned.is_err() {
@@ -993,9 +1046,22 @@ fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bo
 /// `fetchProfile(id, true)`, so its `textures` property is signed), or empty
 /// without an answer. Blocks on the network.
 pub fn fetch_own_properties(id: u128) -> Vec<(String, String, Option<String>)> {
-    crate::auth::discovery()
-        .ok()
-        .and_then(|doc| resolve_profile(&NameOrId::Id(id), &doc))
+    let doc = crate::auth::discovery().ok();
+    resolve_profile(&NameOrId::Id(id), doc.as_deref())
+        .map(|p| p.properties)
+        .unwrap_or_default()
+}
+
+/// Like [`fetch_own_properties`], but also falls back to Ely.by username lookup
+/// when UUID resolution finds no profile (e.g. offline/Ely.by singleplayer).
+pub fn fetch_own_properties_for(id: u128, name: &str) -> Vec<(String, String, Option<String>)> {
+    let doc = crate::auth::discovery().ok();
+    if let Some(p) = resolve_profile(&NameOrId::Id(id), doc.as_deref()) {
+        if !p.properties.is_empty() {
+            return p.properties;
+        }
+    }
+    resolve_ely_profile(&NameOrId::Name(name.to_owned()))
         .map(|p| p.properties)
         .unwrap_or_default()
 }
@@ -1026,6 +1092,8 @@ pub fn lookup(
 ) -> Option<String> {
     let mut skin = None;
     let mut state = Download::Ready;
+    let mut any_url = false;
+    let mut all_ely = true;
     let urls = [
         (Kind::Skin, &textures.skin),
         (Kind::Cape, &textures.cape),
@@ -1033,6 +1101,10 @@ pub fn lookup(
     ];
     for (kind, url) in urls {
         let Some(url) = url else { continue };
+        any_url = true;
+        if !is_ely_texture_url(url) {
+            all_ely = false;
+        }
         // registerTexture computes the hash first: a bad URL, even a cape's,
         // fails the whole lookup.
         let hash = texture_hash(url)?;
@@ -1048,23 +1120,42 @@ pub fn lookup(
             Download::Ready => {}
         }
     }
-    if state != Download::Ready || require_secure && !textures.signed {
+    let trusted_ely = any_url && all_ely;
+    if state != Download::Ready || (require_secure && !textures.signed && !trusted_ely) {
         return None;
     }
     skin
 }
 
 /// `SkinTextureDownloader.processLegacySkin` on RGBA pixels: 64x32 skins
-/// get the 64x64 layout, and the opaque parts lose their alpha. `None` for
-/// any other size (the download fails).
+/// get the 64x64 layout, and the opaque parts lose their alpha. HD skins
+/// (square or 2:1, up to 2048px, common on Ely.by) are downsampled to 64x64 / 64x32.
+/// `None` for any other size (the download fails).
 pub fn process_legacy_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    if width != 64 || height != 32 && height != 64 {
+    let (legacy, mut img) = if width == 64 && (height == 32 || height == 64) {
+        let mut img = vec![0u8; 64 * 64 * 4];
+        let n = rgba.len().min(img.len());
+        img[..n].copy_from_slice(&rgba[..n]);
+        (height == 32, img)
+    } else if width > 64 && width <= 2048 && (width == height || width == height * 2) {
+        let (w, h) = (width as usize, height as usize);
+        if rgba.len() < w * h * 4 {
+            return None;
+        }
+        let legacy = width == height * 2;
+        let target_h = if legacy { 32 } else { 64 };
+        let mut img = vec![0u8; 64 * 64 * 4];
+        for y in 0..target_h {
+            for x in 0..64 {
+                let (sx, sy) = (x * w / 64, y * h / target_h);
+                let (s, d) = ((sy * w + sx) * 4, (y * 64 + x) * 4);
+                img[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
+            }
+        }
+        (legacy, img)
+    } else {
         return None;
-    }
-    let legacy = height == 32;
-    let mut img = vec![0u8; 64 * 64 * 4];
-    let n = rgba.len().min(img.len());
-    img[..n].copy_from_slice(&rgba[..n]);
+    };
     let at = |x: i32, y: i32| ((y * 64 + x) * 4) as usize;
     if legacy {
         let rects = [
@@ -1546,10 +1637,14 @@ impl SkinSlots {
 /// uses https): the body of a 2xx answer, 16 MiB at most, after redirects.
 fn http_get(url: &str) -> Option<Vec<u8>> {
     use std::io::Read;
-    let response = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("Java")
-        .build()
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let response = AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_secs(15))
+                .user_agent("Java")
+                .build()
+        })
         .get(url)
         .call()
         .ok()?;
@@ -2132,7 +2227,7 @@ mod tests {
             "session": {"endpoints": {"getProfileById": {"uri": format!("{base}/session/minecraft/profile/{{profileId}}")}}},
         }});
         let resolved =
-            super::resolve_profile(&super::NameOrId::Name("Notch".into()), &doc).unwrap();
+            super::resolve_profile(&super::NameOrId::Name("Notch".into()), Some(&doc)).unwrap();
         assert_eq!(resolved.id, 0x069a_79f4_44e9_4726_a5be_fca9_0e38_aaf5);
         assert_eq!(resolved.name, "Notch");
         assert_eq!(
@@ -2143,13 +2238,13 @@ mod tests {
                 Some("c2ln".to_owned())
             )]
         );
-        let by_id = super::resolve_profile(&super::NameOrId::Id(resolved.id), &doc).unwrap();
+        let by_id = super::resolve_profile(&super::NameOrId::Id(resolved.id), Some(&doc)).unwrap();
         assert_eq!(by_id.name, "Notch");
-        // A discovery without `profiles`/`getByName` resolves no name.
+        // A discovery without `profiles`/`getByName` resolves no Mojang name.
         let doc = serde_json::json!({"discovery": {
             "session": {"endpoints": {"getProfileById": {"uri": format!("{base}/session/minecraft/profile/{{profileId}}")}}},
         }});
-        assert!(super::resolve_profile(&super::NameOrId::Name("Notch".into()), &doc).is_none());
+        assert!(super::resolve_mojang_profile(&super::NameOrId::Name("Notch".into()), &doc).is_none());
     }
 
     /// More skins drawn every frame than there are slots (#3829): a frame's

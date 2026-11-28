@@ -629,12 +629,7 @@ impl Launcher {
                     line_edit::Key::Enter => {
                         let name = this.account_input.text().trim().to_string();
                         if !name.is_empty() {
-                            if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
-                                let uuid = acc.uuid.clone();
-                                this.play_as(&uuid);
-                                this.account_input.set(String::new());
-                                this.load_profile_heads();
-                            }
+                            this.quick_add_account(name, false);
                         }
                     }
                     _ => {}
@@ -647,12 +642,7 @@ impl Launcher {
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 let name = this.account_input.text().trim().to_string();
                 if !name.is_empty() {
-                    if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
-                        let uuid = acc.uuid.clone();
-                        this.play_as(&uuid);
-                        this.account_input.set(String::new());
-                        this.load_profile_heads();
-                    }
+                    this.quick_add_account(name, false);
                 }
                 cx.notify();
             }),
@@ -661,12 +651,7 @@ impl Launcher {
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 let name = this.account_input.text().trim().to_string();
                 if !name.is_empty() {
-                    if let Ok(acc) = this.accounts.add_ely(account::store(), &name, None) {
-                        let uuid = acc.uuid.clone();
-                        this.play_as(&uuid);
-                        this.account_input.set(String::new());
-                        this.load_profile_heads();
-                    }
+                    this.quick_add_account(name, true);
                 }
                 cx.notify();
             }),
@@ -740,10 +725,10 @@ impl Launcher {
             let needs_sign_in =
                 status.is_some_and(|s| s.state == account::session::State::SignInRequired);
             let refresh_id = uuid.clone();
-            let is_offline = match account::secrets_in(account::store(), &a.uuid) {
-                Some(s) => s.minecraft_token.starts_with("offline:") || s.minecraft_token.starts_with("ely:"),
-                None => true,
-            };
+            let is_offline = matches!(
+                a.kind,
+                account::AccountKind::Offline | account::AccountKind::Custom
+            );
             if !is_offline {
                 let refresh = button(
                     format!("refresh-{i}"),
@@ -796,12 +781,11 @@ impl Launcher {
                 }))
             });
             n += 1;
-            let kind = match account::secrets_in(account::store(), &a.uuid) {
-                Some(s) if s.minecraft_token.starts_with("ely:") => "Ely.by account",
-                Some(s) if s.minecraft_token.starts_with("offline:") => "Offline account",
-                Some(s) if s.minecraft_token.starts_with("custom:") => "Custom account",
-                Some(_) => "Microsoft account",
-                None => "Offline account",
+            let kind = match a.kind {
+                account::AccountKind::Ely => tr("Ely.by account"),
+                account::AccountKind::Offline => tr("Offline account"),
+                account::AccountKind::Custom => tr("Custom account"),
+                account::AccountKind::Microsoft => tr("Microsoft account"),
             };
             let subtitle = if plays {
                 format!("{kind} · {}", tr("Active"))
@@ -813,7 +797,7 @@ impl Launcher {
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(&subtitle).to_string())
+                        .child(subtitle)
                         .child(account_status_line(status, progress, &t))
                         .when(!busy, |row| {
                             row.when_some(status.filter(|s| s.message != s.label()), |row, s| {

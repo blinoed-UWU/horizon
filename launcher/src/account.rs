@@ -330,11 +330,25 @@ fn refresh_ms(ep: &Endpoints, client_id: &str, refresh: &str) -> Result<MsTokens
 
 // ----- Ely.by OAuth2 device-code flow & skins ----------------------------------------------------
 
-#[derive(Clone, Debug)]
+pub fn ely_client_id() -> String {
+    std::env::var("HORIZON_ELY_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "pineconemc".to_owned())
+}
+
+#[derive(Clone)]
 pub struct ElyTokens {
     pub access: String,
     pub refresh: String,
     pub expires_in: u64,
+}
+
+impl std::fmt::Debug for ElyTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ElyTokens(<hidden>)")
+    }
 }
 
 pub enum PollEly {
@@ -343,11 +357,17 @@ pub enum PollEly {
     Done(ElyTokens),
 }
 
+fn valid_ely_verification_uri(url: &str) -> bool {
+    url.starts_with("https://account.ely.by/")
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 pub fn ely_device_code() -> Result<DeviceCode, String> {
+    let cid = ely_client_id();
     let (status, v) = send(
         request_to("POST", "https://account.ely.by/api/oauth2/v1/devicecode"),
         Some(Body::Form(vec![
-            ("client_id", "pineconemc"),
+            ("client_id", cid.as_str()),
             ("scope", "account_info offline_access minecraft_server_session"),
         ])),
         "Ely.by",
@@ -360,6 +380,7 @@ pub fn ely_device_code() -> Result<DeviceCode, String> {
         (200, Some(user_code), Some(device_code)) => {
             let verification_uri = str_field(&v, "verification_uri_complete")
                 .or_else(|| str_field(&v, "verification_uri"))
+                .filter(|u| valid_ely_verification_uri(u))
                 .unwrap_or_else(|| "https://account.ely.by/code".into());
             let interval = v
                 .get("interval")
@@ -385,11 +406,12 @@ pub fn ely_device_code() -> Result<DeviceCode, String> {
 }
 
 pub fn poll_ely(code: &DeviceCode) -> Result<PollEly, String> {
+    let cid = ely_client_id();
     let (status, v) = send(
         request_to("POST", "https://account.ely.by/api/oauth2/v1/token"),
         Some(Body::Form(vec![
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ("client_id", "pineconemc"),
+            ("client_id", cid.as_str()),
             ("device_code", &code.device_code),
         ])),
         "Ely.by",
@@ -413,10 +435,38 @@ pub fn poll_ely(code: &DeviceCode) -> Result<PollEly, String> {
     }
 }
 
+pub fn refresh_ely(refresh_token: &str) -> Result<ElyTokens, String> {
+    let cid = ely_client_id();
+    let (status, v) = send(
+        request_to("POST", "https://account.ely.by/api/oauth2/v1/token"),
+        Some(Body::Form(vec![
+            ("grant_type", "refresh_token"),
+            ("client_id", cid.as_str()),
+            ("refresh_token", refresh_token),
+        ])),
+        "Ely.by",
+    )?;
+    match (status, str_field(&v, "access_token")) {
+        (200, Some(access)) => {
+            let refresh = str_field(&v, "refresh_token")
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| refresh_token.to_owned());
+            let expires_in = v.get("expires_in").and_then(Value::as_u64).unwrap_or(86400);
+            Ok(ElyTokens {
+                access,
+                refresh,
+                expires_in,
+            })
+        }
+        _ => Err(oauth_error_ely(&v)),
+    }
+}
+
 fn oauth_error_ely(v: &Value) -> String {
     match v.get("error").and_then(Value::as_str) {
         Some("access_denied") => "Sign-in was declined in Ely.by.".into(),
         Some("expired_token") => "The sign-in code expired. Start again.".into(),
+        Some("invalid_grant") => "Your Ely.by sign-in expired. Sign in again.".into(),
         Some(other) => format!("Ely.by sign-in failed ({other})."),
         None => "Ely.by sign-in failed.".into(),
     }
@@ -426,7 +476,7 @@ pub fn wait_for_ely_sign_in(
     code: &DeviceCode,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ElyTokens, String> {
-    let mut interval = code.interval;
+    let mut interval = code.interval.clamp(1, 60);
     loop {
         let until = std::time::Instant::now() + Duration::from_secs(interval);
         while std::time::Instant::now() < until {
@@ -440,31 +490,21 @@ pub fn wait_for_ely_sign_in(
         }
         match poll_ely(code)? {
             PollEly::Pending => {}
-            PollEly::SlowDown => interval = interval.saturating_add(5),
+            PollEly::SlowDown => interval = interval.saturating_add(5).min(60),
             PollEly::Done(tokens) => return Ok(tokens),
         }
     }
 }
 
-pub fn ely_profile(access_token: &str) -> Result<Account, String> {
-    let (status, v) = send(
-        bearer(
-            request_to("GET", "https://account.ely.by/api/account/v1/info"),
-            access_token,
-        ),
-        None,
-        "Ely.by",
-    )?;
-    if status != 200 {
-        return Err("Could not fetch Ely.by profile.".into());
+fn fetch_ely_textures(username: &str) -> (Option<(String, String)>, Option<String>) {
+    if !username
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return (None, None);
     }
-    let username = str_field(&v, "username")
-        .ok_or_else(|| "Missing username in Ely.by response".to_string())?;
-    let raw_uuid = str_field(&v, "uuid").unwrap_or_else(|| format!("ely_{username}"));
-    let uuid = raw_uuid.replace('-', "");
-
-    let (skin, cape) = match send(
-        request_to("GET", &format!("http://skinsystem.ely.by/textures/{username}")),
+    match send(
+        request_to("GET", &format!("https://skinsystem.ely.by/textures/{username}")),
         None,
         "Ely.by Skins",
     ) {
@@ -489,13 +529,36 @@ pub fn ely_profile(access_token: &str) -> Result<Account, String> {
             (skin_url.map(|u| (u, model)), cape_url)
         }
         _ => (None, None),
-    };
+    }
+}
+
+pub fn ely_profile(access_token: &str) -> Result<Account, String> {
+    let (status, v) = send(
+        bearer(
+            request_to("GET", "https://account.ely.by/api/account/v1/info"),
+            access_token,
+        ),
+        None,
+        "Ely.by",
+    )?;
+    if status != 200 {
+        return Err("Could not fetch Ely.by profile.".into());
+    }
+    let username = str_field(&v, "username")
+        .ok_or_else(|| "Missing username in Ely.by response".to_string())?;
+    let uuid = str_field(&v, "uuid")
+        .map(|u| u.replace('-', "").to_lowercase())
+        .filter(|u| u.len() == 32 && u.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or_else(|| format!("{:032x}", horizon_platform::protocol::offline_uuid(&username)));
+
+    let (skin, cape) = fetch_ely_textures(&username);
 
     Ok(Account {
         uuid,
         name: username,
         skin,
         cape,
+        kind: AccountKind::Ely,
     })
 }
 
@@ -638,8 +701,29 @@ fn owns_game(ep: &Endpoints, token: &str) -> Result<bool, String> {
         }))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountKind {
+    #[default]
+    Microsoft,
+    Ely,
+    Offline,
+    Custom,
+}
+
+impl AccountKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Microsoft => "Microsoft",
+            Self::Ely => "Ely.by",
+            Self::Offline => "Offline",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 /// A Minecraft profile, as the launcher shows and remembers it (no secrets).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Account {
     /// The profile UUID without dashes.
     pub uuid: String,
@@ -649,6 +733,8 @@ pub struct Account {
     pub skin: Option<(String, String)>,
     #[serde(default)]
     pub cape: Option<String>,
+    #[serde(default)]
+    pub kind: AccountKind,
 }
 
 /// The profile; none when the account has none (it doesn't own the game, or never made one).
@@ -688,6 +774,7 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, String> {
             ))
         }),
         cape: active("capes").and_then(|c| str_field(&c, "url")),
+        kind: AccountKind::Microsoft,
     }))
 }
 
@@ -747,6 +834,26 @@ impl Secrets {
             owns: true,
         }
     }
+
+    pub fn raw_token(&self) -> &str {
+        self.minecraft_token
+            .strip_prefix("ely:")
+            .or_else(|| self.minecraft_token.strip_prefix("offline:"))
+            .or_else(|| self.minecraft_token.strip_prefix("custom:"))
+            .unwrap_or(&self.minecraft_token)
+    }
+
+    pub fn kind(&self, account: &Account) -> AccountKind {
+        if self.minecraft_token.starts_with("offline") {
+            AccountKind::Offline
+        } else if self.minecraft_token.starts_with("ely:") {
+            AccountKind::Ely
+        } else if self.minecraft_token.starts_with("custom:") {
+            AccountKind::Custom
+        } else {
+            account.kind
+        }
+    }
 }
 
 /// What asking the Minecraft services again found for one account.
@@ -773,11 +880,49 @@ fn check_with(
     force: bool,
     progress: &dyn Fn(session::Phase),
 ) -> Check {
-    if secrets.minecraft_token.starts_with("offline")
-        || secrets.minecraft_token.starts_with("ely")
-        || secrets.minecraft_token.starts_with("custom")
-        || secrets.refresh_token.is_empty()
-    {
+    let kind = secrets.kind(account);
+    if kind == AccountKind::Offline || kind == AccountKind::Custom {
+        secrets.owns = true;
+        return Check::Owns(account.clone(), secrets);
+    }
+    if kind == AccountKind::Ely {
+        if secrets.refresh_token.is_empty() {
+            secrets.owns = true;
+            let (skin, cape) = fetch_ely_textures(&account.name);
+            let mut updated = account.clone();
+            if skin.is_some() || cape.is_some() {
+                updated.skin = skin;
+                updated.cape = cape;
+            }
+            return Check::Owns(updated, secrets);
+        }
+        if secrets.sign_in_required {
+            return Check::NoAnswer("Your Ely.by sign-in expired. Sign in again.".into(), secrets);
+        }
+        if force || secrets.minecraft_expires_at <= now() + RENEW_BEFORE {
+            progress(session::Phase::Profile);
+            match refresh_ely(&secrets.refresh_token) {
+                Ok(tokens) => {
+                    secrets.refresh_token = tokens.refresh;
+                    secrets.minecraft_token = format!("ely:{}", tokens.access);
+                    secrets.minecraft_expires_at = now().saturating_add(tokens.expires_in);
+                    secrets.owns = true;
+                    if let Ok(mut updated) = ely_profile(&tokens.access) {
+                        updated.uuid = account.uuid.clone();
+                        return Check::Owns(updated, secrets);
+                    }
+                    return Check::Owns(account.clone(), secrets);
+                }
+                Err(e) => {
+                    secrets.sign_in_required = e.contains("expired");
+                    return Check::NoAnswer(e, secrets);
+                }
+            }
+        }
+        secrets.owns = true;
+        return Check::Owns(account.clone(), secrets);
+    }
+    if secrets.refresh_token.is_empty() {
         secrets.owns = true;
         return Check::Owns(account.clone(), secrets);
     }
@@ -1950,11 +2095,12 @@ impl Accounts {
         self.save_to(&Self::path())
     }
     pub(crate) fn load_from(path: &Path) -> Self {
+        let missing = !path.exists();
         let mut loaded: Self = std::fs::read_to_string(path)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        if loaded.accounts.is_empty() {
+        if missing && loaded.accounts.is_empty() && cfg!(not(test)) {
             let default_name = "ShadowTLS";
             let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(default_name));
             loaded.accounts.push(Account {
@@ -1962,6 +2108,7 @@ impl Accounts {
                 name: default_name.to_string(),
                 skin: None,
                 cape: None,
+                kind: AccountKind::Offline,
             });
             loaded.selected = Some(uuid);
         }
@@ -2049,6 +2196,7 @@ impl Accounts {
             name: clean.to_string(),
             skin: None,
             cape: None,
+            kind: AccountKind::Offline,
         };
         let secrets = Secrets {
             refresh_token: String::new(),
@@ -2058,64 +2206,51 @@ impl Accounts {
             xuid: None,
             owns: true,
         };
+        let _operation = session::lock(store)?;
         self.keep_sign_in(store, account.clone(), &secrets)?;
-        let _ = self.save();
+        self.save()?;
         Ok(account)
     }
 
-    pub fn add_ely(&mut self, store: &dyn SecretStore, name: &str, token: Option<&str>) -> Result<Account, String> {
+    pub fn add_ely(
+        &mut self,
+        store: &dyn SecretStore,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<Account, String> {
         let clean = name.trim();
         if clean.is_empty() || clean.chars().count() > 16 {
             return Err("Player name must be between 1 and 16 characters".into());
         }
         let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(clean));
-        let (skin, cape) = match send(
-            request_to("GET", &format!("http://skinsystem.ely.by/textures/{clean}")),
-            None,
-            "Ely.by Skins",
-        ) {
-            Ok((200, skin_val)) => {
-                let skin_url = skin_val
-                    .get("SKIN")
-                    .and_then(|s| s.get("url"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let model = skin_val
-                    .get("SKIN")
-                    .and_then(|s| s.get("metadata"))
-                    .and_then(|m| m.get("model"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("classic")
-                    .to_string();
-                let cape_url = skin_val
-                    .get("CAPE")
-                    .and_then(|c| c.get("url"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                (skin_url.map(|u| (u, model)), cape_url)
-            }
-            _ => (None, None),
-        };
+        let (skin, cape) = fetch_ely_textures(clean);
         let account = Account {
             uuid: uuid.clone(),
             name: clean.to_string(),
             skin,
             cape,
+            kind: AccountKind::Ely,
         };
         let secrets = Secrets {
             refresh_token: String::new(),
             sign_in_required: false,
-            minecraft_token: format!("ely:{}", token.unwrap_or(clean)),
+            minecraft_token: format!("ely:{}", token.unwrap_or("")),
             minecraft_expires_at: u64::MAX,
             xuid: None,
             owns: true,
         };
+        let _operation = session::lock(store)?;
         self.keep_sign_in(store, account.clone(), &secrets)?;
-        let _ = self.save();
+        self.save()?;
         Ok(account)
     }
 
-    pub fn add_custom(&mut self, store: &dyn SecretStore, name: &str, custom_auth: &str) -> Result<Account, String> {
+    pub fn add_custom(
+        &mut self,
+        store: &dyn SecretStore,
+        name: &str,
+        custom_auth: &str,
+    ) -> Result<Account, String> {
         let clean = name.trim();
         if clean.is_empty() || clean.chars().count() > 16 {
             return Err("Player name must be between 1 and 16 characters".into());
@@ -2126,6 +2261,7 @@ impl Accounts {
             name: clean.to_string(),
             skin: None,
             cape: None,
+            kind: AccountKind::Custom,
         };
         let secrets = Secrets {
             refresh_token: String::new(),
@@ -2135,8 +2271,9 @@ impl Accounts {
             xuid: None,
             owns: true,
         };
+        let _operation = session::lock(store)?;
         self.keep_sign_in(store, account.clone(), &secrets)?;
-        let _ = self.save();
+        self.save()?;
         Ok(account)
     }
 
@@ -2289,19 +2426,30 @@ pub fn launch(
         };
         let secrets = match read {
             Some(s) => s,
-            None => Secrets {
-                refresh_token: String::new(),
-                sign_in_required: false,
-                minecraft_token: format!("offline:{}", account.name),
-                minecraft_expires_at: u64::MAX,
-                xuid: None,
-                owns: true,
+            None => match account.kind {
+                AccountKind::Offline => Secrets {
+                    refresh_token: String::new(),
+                    sign_in_required: false,
+                    minecraft_token: format!("offline:{}", account.name),
+                    minecraft_expires_at: u64::MAX,
+                    xuid: None,
+                    owns: true,
+                },
+                AccountKind::Ely => Secrets {
+                    refresh_token: String::new(),
+                    sign_in_required: false,
+                    minecraft_token: "ely:".to_owned(),
+                    minecraft_expires_at: u64::MAX,
+                    xuid: None,
+                    owns: true,
+                },
+                AccountKind::Microsoft | AccountKind::Custom => continue,
             },
         };
-        if secrets.minecraft_token.starts_with("offline")
-            || secrets.minecraft_token.starts_with("ely")
-            || secrets.minecraft_token.starts_with("custom")
-            || secrets.refresh_token.is_empty()
+        let kind = secrets.kind(&account);
+        if kind == AccountKind::Offline
+            || kind == AccountKind::Custom
+            || (kind == AccountKind::Microsoft && secrets.refresh_token.is_empty())
         {
             accounts.update(account.clone());
             if plays {
@@ -2426,19 +2574,23 @@ pub fn write_session_file(
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&path).map_err(|e| e.to_string())?;
-    let user_type = if secrets.minecraft_token.starts_with("offline") {
-        "offline"
-    } else if secrets.minecraft_token.starts_with("ely") {
-        "ely.by"
-    } else if secrets.minecraft_token.starts_with("custom") {
-        "custom"
+    let kind = secrets.kind(account);
+    let user_type = match kind {
+        AccountKind::Offline => "offline",
+        AccountKind::Ely => "ely.by",
+        AccountKind::Custom => "custom",
+        AccountKind::Microsoft => "msa",
+    };
+    let raw = secrets.raw_token();
+    let access_token = if raw.is_empty() && kind == AccountKind::Offline {
+        "offline_access_token"
     } else {
-        "msa"
+        raw
     };
     let body = json!({
         "name": account.name,
         "uuid": account.uuid,
-        "access_token": secrets.minecraft_token,
+        "access_token": access_token,
         "user_type": user_type,
         "xuid": secrets.xuid,
     });
@@ -2627,14 +2779,6 @@ impl SignIn {
             let set = |s| *thread_state.lock().unwrap() = s;
             let result = (|| {
                 let code = ely_device_code()?;
-                let verify_url = code.verification_uri.clone();
-                #[cfg(target_os = "linux")]
-                let _ = std::process::Command::new("xdg-open").arg(&verify_url).spawn();
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(&verify_url).spawn();
-                #[cfg(target_os = "windows")]
-                let _ = std::process::Command::new("cmd").args(["/c", "start", &verify_url]).spawn();
-
                 set(SignInState::Code(code.clone()));
                 let tokens = wait_for_ely_sign_in(&code, &|| {
                     thread_cancel.load(Ordering::Relaxed)
@@ -2945,7 +3089,7 @@ fn java_player_with(
     Ok(crate::java_launch::Player {
         name: account.name,
         uuid: account.uuid,
-        token: secrets.minecraft_token,
+        token: secrets.raw_token().to_owned(),
         xuid: secrets.xuid.unwrap_or_default(),
     })
 }

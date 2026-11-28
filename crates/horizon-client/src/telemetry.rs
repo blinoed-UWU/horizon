@@ -151,6 +151,9 @@ pub fn crash_item(report: &crate::crash::Report) -> Item {
 
 /// Keeps the crash for the launcher to send, if the player allows crash reports.
 pub fn keep_crash(home: &Path, report: &crate::crash::Report) {
+    if !horizon_telemetry::Consent::load(home).allows(horizon_telemetry::Kind::Crash) {
+        return;
+    }
     if let Err(e) = outbox::push(home, &crash_item(report)) {
         log::warn!("Horizon: could not keep the crash report to send: {e}");
     }
@@ -159,6 +162,9 @@ pub fn keep_crash(home: &Path, report: &crate::crash::Report) {
 /// Keeps a benchmark report (`--benchmark`) for the launcher to send, if the player allows
 /// benchmark uploads: the report as docs/benchmark-report.md defines it, dated to the day.
 pub fn keep_benchmark(home: &Path, report: &horizon_bench::Report) {
+    if !horizon_telemetry::Consent::load(home).allows(horizon_telemetry::Kind::Benchmark) {
+        return;
+    }
     let Ok(data) = serde_json::to_value(report.for_upload()) else {
         return;
     };
@@ -301,7 +307,7 @@ fn peak_ram_mb() -> u32 {
                     .ok()
             })
     } else {
-        None
+        horizon_telemetry::system::rss_bytes(std::process::id()).map(|b| b / 1024)
     };
     kib.map_or(0, |k| (k / 1024) as u32)
 }

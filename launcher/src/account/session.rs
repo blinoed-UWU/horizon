@@ -84,8 +84,7 @@ impl Status {
             None => State::Ready,
             Some(s)
                 if s.minecraft_token.starts_with("offline")
-                    || s.minecraft_token.starts_with("ely")
-                    || s.minecraft_token.starts_with("custom")
+                    || s.minecraft_token.starts_with("custom:")
                     || s.refresh_token.is_empty() =>
             {
                 State::Ready
@@ -419,19 +418,27 @@ pub(super) fn join_server_with(
         let _operation = lock(store)?;
         read(store, &account.uuid)?.ok_or("Sign in with a Minecraft account first.")?
     };
+    let kind = secrets.kind(account);
+    if kind == AccountKind::Offline || kind == AccountKind::Custom {
+        return Err("Sign in with a Microsoft or Ely.by account to join online servers.".into());
+    }
     let body = json!({
-        "accessToken": secrets.minecraft_token,
+        "accessToken": secrets.raw_token(),
         "selectedProfile": account.uuid,
         "serverId": server_id,
     });
-    let url = format!("{session}/session/minecraft/join");
+    let (url, service) = if kind == AccountKind::Ely {
+        ("https://authserver.ely.by/session/minecraft/join".to_owned(), "Ely.by's session server")
+    } else {
+        (format!("{session}/session/minecraft/join"), "Mojang's session server")
+    };
     match send(
         request_to("POST", &url),
         Some(Body::Json(body)),
-        "Mojang's session server",
+        service,
     )? {
         (200..=299, _) => Ok(()),
-        (403, _) => Err("Mojang could not confirm your account. Sign in again and retry.".into()),
-        _ => Err("Mojang's session server is not answering. Try again later.".into()),
+        (403, _) => Err(format!("{service} could not confirm your account. Sign in again and retry.")),
+        _ => Err(format!("{service} is not answering. Try again later.")),
     }
 }

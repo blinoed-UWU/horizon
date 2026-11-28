@@ -822,6 +822,7 @@ impl Launcher {
             name: "Preview".into(),
             skin: None,
             cape: None,
+            kind: account::AccountKind::Microsoft,
         };
         let mut saved = Saved {
             me: Some(Me {

@@ -429,7 +429,22 @@ pub fn storage(path: &Path) -> Option<&'static str> {
         let info = command_output("diskutil", &["info", &device])?;
         disk_kind_from_diskutil(&info)
     } else if cfg!(windows) {
-        let letter = path.to_string_lossy().chars().next()?.to_ascii_uppercase();
+        let abs;
+        let p = if path.is_relative() {
+            abs = std::fs::canonicalize(path).ok()?;
+            abs.as_path()
+        } else {
+            path
+        };
+        let letter = match p.components().next()? {
+            std::path::Component::Prefix(pre) => match pre.kind() {
+                std::path::Prefix::Disk(b) | std::path::Prefix::VerbatimDisk(b) => {
+                    (b as char).to_ascii_uppercase()
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
         if !letter.is_ascii_alphabetic() {
             return None;
         }

@@ -1,12 +1,18 @@
 /// The release assets of each system Horizon ships for: (OS, architecture, the game, the launcher).
 /// game-build.yml builds the game's, nightly-build.yml signs and publishes them, and launcher.yml
 /// builds the launcher's (`platform_assets_are_published`).
-pub const PLATFORMS: [(&str, &str, &str, &str); 5] = [
+pub const PLATFORMS: [(&str, &str, &str, &str); 6] = [
     (
         "linux",
         "x86_64",
         "horizon-linux-x86_64.tar.gz",
         "horizon-launcher-linux-x86_64.tar.gz",
+    ),
+    (
+        "linux",
+        "aarch64",
+        "horizon-linux-aarch64.tar.gz",
+        "horizon-launcher-linux-aarch64.tar.gz",
     ),
     (
         "macos",

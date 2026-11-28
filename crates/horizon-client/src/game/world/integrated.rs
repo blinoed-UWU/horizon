@@ -512,8 +512,9 @@ impl Game<'_> {
             player: player.clone(),
             owner_profile: auth.as_ref().map(|a| {
                 let id = a.uuid;
+                let player_name = a.name.clone();
                 Arc::new(OwnerProfile::new(move || {
-                    horizon_client::skins::fetch_own_properties(id)
+                    horizon_client::skins::fetch_own_properties_for(id, &player_name)
                         .into_iter()
                         .map(|(name, value, signature)| {
                             horizon_protocol::packets::login::Property {

@@ -364,11 +364,7 @@ impl Launcher {
         {
             this.wardrobe_preview();
         }
-        // What the game and the launcher kept, if the player allows it and there is a server.
         this.mod_preview_from_env();
-        telemetry::send_in_background();
-        telemetry::watch_playing(this.tx.clone());
-        telemetry::watch_official(this.tx.clone());
         this
     }
 
@@ -596,9 +592,24 @@ impl Launcher {
     /// Installs the Horizon version the last check found, keeping the player's choice of
     /// version unless they were on the newest one.
     pub(crate) fn install_update(&mut self) {
+        let Some(release) = self.updates.horizon.clone() else {
+            return;
+        };
+        if self.installing.is_some() || self.removing.contains(&release.tag) {
+            return;
+        }
+        self.update_install = Some(release.tag.clone());
+        self.install(&release);
+    }
+
+    /// Installs the latest non-prerelease Horizon version when no version is installed yet.
+    pub(crate) fn install_latest(&mut self) {
         let release = self.updates.horizon.clone().or_else(|| {
             match &self.releases {
-                Load::Ready(list) => list.first().cloned(),
+                Load::Ready(list) => list
+                    .iter()
+                    .find(|r| r.asset.is_some() && !r.prerelease && !self.installed.contains(&r.tag))
+                    .cloned(),
                 _ => None,
             }
         });

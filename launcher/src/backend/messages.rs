@@ -23,6 +23,7 @@ pub enum Msg {
     Exit(Job, Result<(), String>),
     /// Boxed: two releases, the largest message by far.
     Updates(Result<Box<Updates>, String>),
+    QuickAdded(Result<crate::account::Account, String>),
     LauncherProgress(f32),
     LauncherUpdated(Result<Option<Staged>, String>),
     /// `reuse_prepared_everywhere` prepared these versions.

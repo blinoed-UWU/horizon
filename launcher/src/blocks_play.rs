@@ -39,7 +39,7 @@ impl Launcher {
                 actions = actions.child(
                     button("download-latest", "Download Horizon (Latest)", Kind::Primary, &t).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.install_update();
+                            this.install_latest();
                             cx.notify();
                         }),
                     ),

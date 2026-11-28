@@ -138,23 +138,28 @@ impl Loading {
         // horizon-threads holds it (this crate forbids unsafe code).
         #[cfg(target_os = "windows")]
         // In the fonts given to `menu_style`; with none, the window stays as it is.
-        let boot_paint_stop = hwnd(&window)
+        let boot_paint = hwnd(&window)
             .zip(horizon_client::menu_style::get().fonts)
             .map(|(hwnd, fonts)| {
                 let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let repaint_stop = stop.clone();
-                std::thread::spawn(move || {
-                    while !repaint_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let handle = std::thread::spawn(move || {
+                    while !repaint_stop.load(std::sync::atomic::Ordering::Acquire) {
                         horizon_threads::boot_paint::paint(
                             hwnd,
                             fonts.semibold,
                             fonts.mono,
                             &horizon_client::logging::recent_lines(),
                         );
-                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        for _ in 0..6 {
+                            if repaint_stop.load(std::sync::atomic::Ordering::Acquire) {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
                     }
                 });
-                stop
+                (stop, handle)
             });
         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
         let boot_step = startup::step("renderer.boot");
@@ -170,8 +175,9 @@ impl Loading {
             Ok(r) => self.renderer = Some(r),
             Err(e) => {
                 #[cfg(target_os = "windows")]
-                if let Some(stop) = &boot_paint_stop {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some((stop, handle)) = boot_paint {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                    let _ = handle.join();
                 }
                 self.error = Some(e);
                 event_loop.exit();
@@ -182,8 +188,9 @@ impl Loading {
         // The wgpu frames take the window over: stop the boot paint thread
         // before the first one presents.
         #[cfg(target_os = "windows")]
-        if let Some(stop) = &boot_paint_stop {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some((stop, handle)) = boot_paint {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            let _ = handle.join();
         }
 
         self.window = Some(window);

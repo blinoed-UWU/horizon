@@ -39,8 +39,8 @@ impl Launcher {
         let t = self.theme;
         let (uuid, name, status) = match self.accounts.selected() {
             Some(a) => {
-                let status_text = if a.name == "ShadowTLS" || a.uuid.starts_with("offline") {
-                    tr("Offline account · ShadowTLS Edition")
+                let status_text = if a.kind == account::AccountKind::Offline {
+                    tr("Offline account · ShadowTLS Fork")
                 } else {
                     tr("Ready to play · ShadowTLS Fork")
                 };
@@ -52,7 +52,7 @@ impl Launcher {
             }
             None => (
                 None,
-                tr("ShadowTLS Edition").to_string(),
+                "ShadowTLS Fork".to_string(),
                 (Tone::Live, tr("Ready to play")),
             ),
         };
@@ -231,12 +231,7 @@ impl Launcher {
                     line_edit::Key::Enter => {
                         let name = this.account_input.text().trim().to_string();
                         if !name.is_empty() {
-                            if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
-                                let uuid = acc.uuid.clone();
-                                this.play_as(&uuid);
-                                this.account_input.set(String::new());
-                                this.load_profile_heads();
-                            }
+                            this.quick_add_account(name, false);
                         }
                     }
                     _ => {}
@@ -255,12 +250,7 @@ impl Launcher {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             let name = this.account_input.text().trim().to_string();
             if !name.is_empty() {
-                if let Ok(acc) = this.accounts.add_offline(account::store(), &name) {
-                    let uuid = acc.uuid.clone();
-                    this.play_as(&uuid);
-                    this.account_input.set(String::new());
-                    this.load_profile_heads();
-                }
+                this.quick_add_account(name, false);
             }
             cx.notify();
         }));
@@ -274,12 +264,7 @@ impl Launcher {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             let name = this.account_input.text().trim().to_string();
             if !name.is_empty() {
-                if let Ok(acc) = this.accounts.add_ely(account::store(), &name, None) {
-                    let uuid = acc.uuid.clone();
-                    this.play_as(&uuid);
-                    this.account_input.set(String::new());
-                    this.load_profile_heads();
-                }
+                this.quick_add_account(name, true);
             }
             cx.notify();
         }));

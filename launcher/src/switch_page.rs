@@ -6,17 +6,8 @@ impl Launcher {
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
         match self.accounts.selected() {
-            Some(a) => {
-                let kind = match account::secrets_in(account::store(), &a.uuid) {
-                    Some(s) if s.minecraft_token.starts_with("ely:") => "Ely.by",
-                    Some(s) if s.minecraft_token.starts_with("offline:") => "Offline",
-                    Some(s) if s.minecraft_token.starts_with("custom:") => "Custom",
-                    Some(_) => "Microsoft",
-                    None => "Offline",
-                };
-                (a.name.clone(), kind)
-            }
-            None => (tr("ShadowTLS").to_string(), "Offline"),
+            Some(a) => (a.name.clone(), tr(a.kind.label())),
+            None => ("ShadowTLS".to_owned(), tr("Offline")),
         }
     }
 
@@ -35,20 +26,10 @@ impl Launcher {
 
     /// Everyone the player can play as (each account's UUID and name), with how each signs in.
     pub(super) fn players(&self) -> Vec<(String, String, &'static str)> {
-        let store = account::store();
         self.accounts
             .accounts
             .iter()
-            .map(|a| {
-                let kind = match account::secrets_in(store, &a.uuid) {
-                    Some(s) if s.minecraft_token.starts_with("ely:") => "Ely.by",
-                    Some(s) if s.minecraft_token.starts_with("offline:") => "Offline",
-                    Some(s) if s.minecraft_token.starts_with("custom:") => "Custom",
-                    Some(_) => "Microsoft",
-                    None => "Offline",
-                };
-                (a.uuid.clone(), a.name.clone(), kind)
-            })
+            .map(|a| (a.uuid.clone(), a.name.clone(), tr(a.kind.label())))
             .collect()
     }
 

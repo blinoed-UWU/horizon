@@ -562,6 +562,20 @@ impl Launcher {
         self.sign_in_state = Some(SignInState::Starting);
     }
 
+    pub(crate) fn quick_add_account(&mut self, name: String, ely: bool) {
+        let tx = self.tx.clone();
+        self.sign_in_state = Some(SignInState::Starting);
+        std::thread::spawn(move || {
+            let mut accounts = Accounts::load();
+            let res = if ely {
+                accounts.add_ely(account::store(), &name, None)
+            } else {
+                accounts.add_offline(account::store(), &name)
+            };
+            let _ = tx.send(Msg::QuickAdded(res));
+        });
+    }
+
     pub(crate) fn re_sign_in(&mut self, uuid: &str) {
         if let Some(account) = self.accounts.find(uuid).cloned() {
             self.begin_sign_in(Some(account));

@@ -14,11 +14,20 @@ pub const DEFAULT_DISCOVERY: &str = "https://discovery.minecraftservices.com/min
 /// A session file older than this is refused: it can't be replayed later.
 const MAX_SESSION_FILE_AGE: Duration = Duration::from_secs(120);
 
-/// A signed-in account (vanilla's User with type msa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserType {
+    Msa,
+    ElyBy,
+    Offline,
+    Custom,
+}
+
+/// A signed-in account (vanilla's User with type msa, plus Ely.by/offline/custom).
 pub struct AuthSession {
     pub name: String,
     pub uuid: u128,
     pub xuid: Option<String>,
+    pub user_type: UserType,
     access_token: String,
 }
 impl std::fmt::Debug for AuthSession {
@@ -26,6 +35,7 @@ impl std::fmt::Debug for AuthSession {
         f.debug_struct("AuthSession")
             .field("name", &self.name)
             .field("uuid", &horizon_protocol::crypto::uuid_string(self.uuid))
+            .field("user_type", &self.user_type)
             .field("access_token", &"<hidden>")
             .finish()
     }
@@ -42,10 +52,20 @@ pub fn parse_uuid(text: &str) -> Option<u128> {
 impl AuthSession {
     /// For tests and harnesses.
     pub fn new(name: &str, uuid: u128, access_token: &str) -> Self {
+        let user_type = if access_token.starts_with("offline") {
+            UserType::Offline
+        } else if access_token.starts_with("ely:") {
+            UserType::ElyBy
+        } else if access_token.starts_with("custom:") {
+            UserType::Custom
+        } else {
+            UserType::Msa
+        };
         Self {
             name: name.to_owned(),
             uuid,
             xuid: None,
+            user_type,
             access_token: access_token.to_owned(),
         }
     }
@@ -53,6 +73,27 @@ impl AuthSession {
     pub fn access_token(&self) -> &str {
         &self.access_token
     }
+
+    pub fn raw_token(&self) -> &str {
+        self.access_token
+            .strip_prefix("ely:")
+            .or_else(|| self.access_token.strip_prefix("offline:"))
+            .or_else(|| self.access_token.strip_prefix("custom:"))
+            .unwrap_or(&self.access_token)
+    }
+
+    pub fn is_msa(&self) -> bool {
+        self.user_type == UserType::Msa
+    }
+
+    pub fn is_ely(&self) -> bool {
+        self.user_type == UserType::ElyBy
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.user_type == UserType::Offline
+    }
+
     /// The session file's JSON: {"name", "uuid", "access_token", "user_type": "msa", "xuid"}.
     pub fn parse(text: &str) -> Result<Self, String> {
         let v: serde_json::Value =
@@ -65,24 +106,44 @@ impl AuthSession {
         let uuid = field("uuid")
             .and_then(parse_uuid)
             .ok_or("the session has no valid uuid")?;
-        let access_token = field("access_token")
-            .filter(|t| !t.is_empty())
-            .unwrap_or("offline_access_token");
+        let raw_type = field("user_type");
+        let raw_token = field("access_token").filter(|t| !t.is_empty());
+        let user_type = match raw_type {
+            Some("offline") => UserType::Offline,
+            Some("ely.by" | "ely") => UserType::ElyBy,
+            Some("custom") => UserType::Custom,
+            _ => match raw_token {
+                Some(t) if t.starts_with("offline") => UserType::Offline,
+                Some(t) if t.starts_with("ely:") => UserType::ElyBy,
+                Some(t) if t.starts_with("custom:") => UserType::Custom,
+                _ => UserType::Msa,
+            },
+        };
+        let access_token = match raw_token {
+            Some(t) => t,
+            None if user_type == UserType::Offline => "offline_access_token",
+            None => return Err("the session has no access token".into()),
+        };
         Ok(Self {
             name: name.to_owned(),
             uuid,
             xuid: field("xuid").map(str::to_owned),
+            user_type,
             access_token: access_token.to_owned(),
         })
     }
     /// Read the session file the launcher wrote and delete it at once. It
-    /// must be fresh and, on Unix, readable by its owner only.
+    /// must be fresh and, on Unix, readable by its owner only (and not a symlink).
     pub fn load(path: &Path) -> Result<Self, String> {
-        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let meta =
+            std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let refuse = |why: &str| {
             let _ = std::fs::remove_file(path);
             Err(format!("{}: {why}", path.display()))
         };
+        if !meta.file_type().is_file() {
+            return refuse("not a regular file");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -107,7 +168,7 @@ impl AuthSession {
     /// says.
     pub fn expired(&self) -> bool {
         let exp = self
-            .access_token
+            .raw_token()
             .split('.')
             .nth(1)
             .and_then(|p| crate::skins::base64_decode(&p.replace('-', "+").replace('_', "/")))
@@ -188,11 +249,14 @@ pub fn discovery_url() -> String {
         .unwrap_or_else(|| DEFAULT_DISCOVERY.to_owned())
 }
 
-pub(crate) fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
-        .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
-        .build()
+pub(crate) fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
+            .build()
+    })
 }
 
 /// Whether `HORIZON_API_DISCOVERY` names another services environment.
@@ -203,7 +267,11 @@ pub fn discovery_overridden() -> bool {
 /// The discovery document, fetched once per game (a failure is retried next time).
 pub(crate) fn discovery() -> Result<Arc<serde_json::Value>, JoinError> {
     static CACHE: Mutex<Option<Arc<serde_json::Value>>> = Mutex::new(None);
-    if let Some(d) = CACHE.lock().unwrap().clone() {
+    if let Some(d) = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    {
         return Ok(d);
     }
     let doc: serde_json::Value = agent()
@@ -215,7 +283,9 @@ pub(crate) fn discovery() -> Result<Arc<serde_json::Value>, JoinError> {
         .and_then(|t| serde_json::from_str(&t).ok())
         .ok_or(JoinError::Unavailable)?;
     let doc = Arc::new(doc);
-    *CACHE.lock().unwrap() = Some(doc.clone());
+    *CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(doc.clone());
     Ok(doc)
 }
 
@@ -232,7 +302,7 @@ pub fn endpoint(doc: &serde_json::Value, service: &str, name: &str) -> Option<St
 /// attributes call falls back to the offline properties, a failed profile call
 /// to no actions, as vanilla does. Blocks: call it off the main thread.
 pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::AccountStatus {
-    if session.access_token.starts_with("offline") {
+    if !session.is_msa() {
         return crate::ban_notice::AccountStatus::default();
     }
     use crate::ban_notice::{AccountStatus, parse_profile_actions, parse_properties};
@@ -243,7 +313,7 @@ pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::Account
         .and_then(|url| {
             agent()
                 .get(&url)
-                .set("Authorization", &format!("Bearer {}", session.access_token))
+                .set("Authorization", &format!("Bearer {}", session.raw_token()))
                 .call()
                 .ok()?
                 .into_string()
@@ -272,7 +342,7 @@ pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::Account
 /// The JoinMinecraftServerRequest body; `selectedProfile` is the undashed UUID.
 pub fn join_request(session: &AuthSession, server_hash: &str) -> String {
     serde_json::json!({
-        "accessToken": session.access_token,
+        "accessToken": session.raw_token(),
         "selectedProfile": format!("{:032x}", session.uuid),
         "serverId": server_hash,
     })
@@ -299,8 +369,14 @@ fn with_one_retry(
 /// account is joining the server whose hash is `server_hash`. Horizon tries
 /// twice when the service doesn't answer; vanilla asks the player to.
 pub fn join_server(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
-    if session.access_token.starts_with("offline") {
-        return Ok(());
+    match session.user_type {
+        UserType::Offline | UserType::Custom => return Ok(()),
+        UserType::ElyBy => {
+            if session.raw_token().is_empty() {
+                return Ok(());
+            }
+        }
+        UserType::Msa => {}
     }
     with_one_retry(
         || join_server_once(session, server_hash),
@@ -309,8 +385,12 @@ pub fn join_server(session: &AuthSession, server_hash: &str) -> Result<(), JoinE
 }
 
 fn join_server_once(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
-    let doc = discovery()?;
-    let url = endpoint(&doc, "session", "join").ok_or(JoinError::Unavailable)?;
+    let url = if session.is_ely() {
+        "https://authserver.ely.by/session/join".to_owned()
+    } else {
+        let doc = discovery()?;
+        endpoint(&doc, "session", "join").ok_or(JoinError::Unavailable)?
+    };
     match agent()
         .post(&url)
         .set("Content-Type", "application/json; charset=utf-8")
@@ -479,11 +559,13 @@ pub fn prepare_chat_keys(now: bool) {
 
 /// Prepare keys for this player, independently of the other local accounts.
 pub fn prepare_chat_keys_for(session: Arc<AuthSession>, now: bool) {
-    if session.access_token.starts_with("offline") {
+    if !session.is_msa() {
         return;
     }
     let uuid = session.uuid;
-    let mut accounts = CHAT_KEYS.lock().unwrap();
+    let mut accounts = CHAT_KEYS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let keys = accounts.entry(uuid).or_default();
     let instant = std::time::Instant::now();
     if keys.fetching || !now && keys.next_try.is_some_and(|t| instant < t) {
@@ -503,7 +585,9 @@ pub fn prepare_chat_keys_for(session: Arc<AuthSession>, now: bool) {
         .name("Profile key fetch".into())
         .spawn(move || {
             let result = fetch_chat_keys(&session);
-            let mut accounts = CHAT_KEYS.lock().unwrap();
+            let mut accounts = CHAT_KEYS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let keys = accounts.entry(uuid).or_default();
             keys.fetching = false;
             match result {
@@ -512,7 +596,12 @@ pub fn prepare_chat_keys_for(session: Arc<AuthSession>, now: bool) {
             }
         });
     if spawned.is_err() {
-        CHAT_KEYS.lock().unwrap().entry(uuid).or_default().fetching = false;
+        CHAT_KEYS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(uuid)
+            .or_default()
+            .fetching = false;
     }
 }
 
@@ -525,7 +614,7 @@ pub fn chat_keys() -> Option<Arc<ChatKeyPair>> {
 pub fn chat_keys_for(uuid: u128) -> Option<Arc<ChatKeyPair>> {
     CHAT_KEYS
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&uuid)?
         .current
         .clone()
@@ -534,16 +623,68 @@ pub fn chat_keys_for(uuid: u128) -> Option<Arc<ChatKeyPair>> {
 
 const MINECRAFT_PROFILE: &str = "https://api.minecraftservices.com/minecraft/profile";
 
-/// The signed-in account's active skin and cape from `GET /minecraft/profile`.
-/// Single-player and integrated servers often send no `textures` property, or
-/// one without the equipped cape; the client asks the profile endpoint once.
+/// The signed-in account's active skin and cape from `GET /minecraft/profile`
+/// (or Ely.by skinsystem for Ely.by accounts).
 pub fn own_textures(session: &AuthSession) -> Option<crate::skins::Textures> {
-    if session.access_token.starts_with("offline") {
+    if session.is_ely() {
+        if !session
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return None;
+        }
+        let response = agent()
+            .get(&format!("https://skinsystem.ely.by/textures/{}", session.name))
+            .call()
+            .ok()?;
+        if response.status() != 200 {
+            return None;
+        }
+        let body = response.into_string().ok()?;
+        let val: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let skin = val
+            .get("SKIN")
+            .and_then(|s| s.get("url"))
+            .and_then(|u| u.as_str())
+            .filter(|url| {
+                url.starts_with("https://skinsystem.ely.by/")
+                    || url.starts_with("http://skinsystem.ely.by/")
+                    || url.starts_with("https://ely.by/storage/")
+                    || url.starts_with("http://ely.by/storage/")
+            })
+            .map(str::to_owned);
+        let slim = val
+            .get("SKIN")
+            .and_then(|s| s.get("metadata"))
+            .and_then(|m| m.get("model"))
+            .and_then(|m| m.as_str())
+            == Some("slim");
+        let cape = val
+            .get("CAPE")
+            .and_then(|c| c.get("url"))
+            .and_then(|u| u.as_str())
+            .filter(|url| {
+                url.starts_with("https://skinsystem.ely.by/")
+                    || url.starts_with("http://skinsystem.ely.by/")
+                    || url.starts_with("https://ely.by/storage/")
+                    || url.starts_with("http://ely.by/storage/")
+            })
+            .map(str::to_owned);
+        return Some(crate::skins::Textures {
+            skin,
+            slim,
+            cape,
+            elytra: None,
+            signed: false,
+        });
+    }
+    if !session.is_msa() {
         return None;
     }
     let response = agent()
         .get(MINECRAFT_PROFILE)
-        .set("Authorization", &format!("Bearer {}", session.access_token))
+        .set("Authorization", &format!("Bearer {}", session.raw_token()))
         .call()
         .ok()?;
     if response.status() != 200 {

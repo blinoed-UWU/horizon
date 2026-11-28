@@ -82,9 +82,9 @@ pub fn launcher_entry(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Horizon\n\
+         Name=Horizon (ShadowTLS Fork)\n\
          GenericName=Game launcher\n\
-         Comment=Install, prepare and play Horizon, Minecraft: Java Edition {minecraft} rewritten in Rust\n\
+         Comment=Fast Rust Minecraft {minecraft} launcher (Fork by ShadowTLS | TG: @Phant0mNight)\n\
          Exec={}\n\
          TryExec={}\n\
          Icon=horizon\n\

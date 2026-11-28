@@ -43,6 +43,7 @@ MACHINE=$(uname -m)
 [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] && MACHINE=arm64
 case "$(uname -s)-$MACHINE" in
   Linux-x86_64) ASSETS="horizon-server-linux-x86_64.tar.gz horizon-linux-x86_64.tar.gz" ;;
+  Linux-aarch64) ASSETS="horizon-server-linux-aarch64.tar.gz horizon-linux-aarch64.tar.gz" ;;
   Darwin-arm64) ASSETS=horizon-macos-arm64.zip ;;
   # Intel Macs: the Nightlies built since #1161.
   Darwin-x86_64) ASSETS=horizon-macos-x64.zip ;;

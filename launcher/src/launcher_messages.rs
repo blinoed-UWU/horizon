@@ -313,6 +313,19 @@ impl Launcher {
                     }
                 }
                 Msg::Updates(Err(e)) => self.update_error = Some(e),
+                Msg::QuickAdded(res) => match res {
+                    Ok(acc) => {
+                        self.accounts = Accounts::load();
+                        self.account_input.set(String::new());
+                        self.load_profile_heads();
+                        self.load_auth_statuses(false);
+                        self.owner = Some(true);
+                        self.sign_in_state = Some(SignInState::Done(Ok(acc)));
+                    }
+                    Err(e) => {
+                        self.sign_in_state = Some(SignInState::Done(Err(e)));
+                    }
+                }
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
@@ -560,6 +573,11 @@ impl Launcher {
         changed |= self.toast_tick();
         if let Some(sign_in) = &self.sign_in {
             if let Some(state) = sign_in_change(&mut self.sign_in_state, sign_in.state()) {
+                if let SignInState::Code(ref code) = state {
+                    if code.verification_uri.starts_with("https://account.ely.by/") {
+                        cx.open_url(&code.verification_uri);
+                    }
+                }
                 if let SignInState::Done(Ok(ref account)) = state {
                     self.auth_busy.remove(&account.uuid);
                     self.sign_in_target = None;

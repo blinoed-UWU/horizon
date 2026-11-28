@@ -114,7 +114,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_Fil
 # Per-user setup: the Uninstall entry and the launcher's own key under HKCU (installer.rs).
 winreg = "0.56"
 
-[target.'cfg(windows)'.build-dependencies]
+[build-dependencies]
 # The icon resource in the .exe (build.rs).
 winresource = "0.1"
 

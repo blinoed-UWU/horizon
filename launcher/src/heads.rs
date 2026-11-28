@@ -175,7 +175,15 @@ fn ely_skin(
     cache: &Path,
     fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<String> {
-    let file = cache.join(format!("{name}.ely-skin-url"));
+    use sha1::{Digest, Sha1};
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let file = cache.join(format!("{:x}.ely-skin-url", Sha1::digest(name.as_bytes())));
     let fresh = std::fs::metadata(&file)
         .and_then(|m| m.modified())
         .ok()
@@ -186,7 +194,7 @@ fn ely_skin(
             return (!url.is_empty()).then_some(url);
         }
     }
-    let body = fetch(&format!("http://skinsystem.ely.by/textures/{name}"))?;
+    let body = fetch(&format!("https://skinsystem.ely.by/textures/{name}"))?;
     let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
     let url = val["SKIN"]["url"].as_str().unwrap_or_default().to_owned();
     if std::fs::create_dir_all(cache).is_ok() {
@@ -212,7 +220,7 @@ fn profile_face_with(
         .or_else(|| session_skin(&account.uuid, cache, fetch))
         .or_else(|| ely_skin(&account.name, cache, fetch));
     if let Some(url) = &url {
-        // Public Minecraft texture URLs only; never send credentials to a skin host.
+        // Public Minecraft / Ely.by texture URLs only; never send credentials to an untrusted host.
         let texture = url
             .strip_prefix("https://textures.minecraft.net/texture/")
             .or_else(|| url.strip_prefix("http://textures.minecraft.net/texture/"));
@@ -220,7 +228,10 @@ fn profile_face_with(
             .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
             || url.starts_with("https://textures.minecraft.net/")
             || url.starts_with("http://textures.minecraft.net/")
-            || url.contains("ely.by");
+            || url.starts_with("https://skinsystem.ely.by/")
+            || url.starts_with("http://skinsystem.ely.by/")
+            || url.starts_with("https://ely.by/storage/")
+            || url.starts_with("http://ely.by/storage/");
         if is_texture {
             let file = cache.join(format!("{:x}.png", Sha1::digest(url.as_bytes())));
             if let Some(face) = std::fs::read(&file)

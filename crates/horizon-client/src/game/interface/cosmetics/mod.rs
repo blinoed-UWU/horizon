@@ -54,7 +54,7 @@ fn send_emote(
     kept: &std::sync::Mutex<horizon_cosmetics::account::Kept>,
     emote: Option<&str>,
 ) -> Result<(), String> {
-    let Some(session) = horizon_client::auth::current() else {
+    let Some(session) = horizon_client::auth::current().filter(|s| s.is_msa()) else {
         return Ok(());
     };
     let mut kept = kept
@@ -73,7 +73,7 @@ fn send_emote(
 fn load_owned_emotes(
     kept: &std::sync::Mutex<horizon_cosmetics::account::Kept>,
 ) -> Result<Vec<horizon_cosmetics::account::OwnedEmote>, String> {
-    let Some(session) = horizon_client::auth::current() else {
+    let Some(session) = horizon_client::auth::current().filter(|s| s.is_msa()) else {
         return Ok(Vec::new());
     };
     let service = http();
