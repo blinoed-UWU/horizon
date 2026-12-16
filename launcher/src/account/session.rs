@@ -81,11 +81,11 @@ impl Status {
 
     fn from_secrets(secrets: Option<&Secrets>) -> Self {
         let state = match secrets {
-            None => State::Ready,
+            None => State::SignInRequired,
             Some(s)
                 if s.minecraft_token.starts_with("offline")
                     || s.minecraft_token.starts_with("custom:")
-                    || s.refresh_token.is_empty() =>
+                    || (s.minecraft_token.starts_with("ely:") && s.refresh_token.is_empty()) =>
             {
                 State::Ready
             }
@@ -146,17 +146,19 @@ pub(super) fn lock_within(
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    let failed = "Account operation failed. Restart the launcher.";
     let mut process = None;
     match deadline {
-        None => process = Some(store.operations().lock().map_err(|_| failed)?),
+        None => process = Some(store.operations().lock().unwrap_or_else(|e| e.into_inner())),
         Some(_) => wait(&mut || match store.operations().try_lock() {
             Ok(guard) => {
                 process = Some(guard);
                 Ok(Some(()))
             }
             Err(std::sync::TryLockError::WouldBlock) => Ok(None),
-            Err(std::sync::TryLockError::Poisoned(_)) => Err(failed.into()),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                process = Some(poisoned.into_inner());
+                Ok(Some(()))
+            }
         })?,
     }
     let file = store
@@ -280,13 +282,32 @@ pub(super) fn refresh_account(
         progress(Phase::Keychain);
         let secrets = match read(store, &account.uuid)? {
             Some(s) => s,
-            None => Secrets {
-                refresh_token: String::new(),
-                sign_in_required: false,
-                minecraft_token: format!("offline:{}", account.name),
-                minecraft_expires_at: u64::MAX,
-                xuid: None,
-                owns: true,
+            None => match account.kind {
+                AccountKind::Offline => Secrets {
+                    refresh_token: String::new(),
+                    sign_in_required: false,
+                    minecraft_token: format!("offline:{}", account.name),
+                    minecraft_expires_at: u64::MAX,
+                    xuid: None,
+                    owns: true,
+                },
+                AccountKind::Ely => Secrets {
+                    refresh_token: String::new(),
+                    sign_in_required: false,
+                    minecraft_token: format!("ely:{}", account.name),
+                    minecraft_expires_at: u64::MAX,
+                    xuid: None,
+                    owns: true,
+                },
+                AccountKind::Custom => Secrets {
+                    refresh_token: String::new(),
+                    sign_in_required: false,
+                    minecraft_token: format!("custom:{}", account.name),
+                    minecraft_expires_at: u64::MAX,
+                    xuid: None,
+                    owns: true,
+                },
+                AccountKind::Microsoft => return Ok(Status::from_secrets(None)),
             },
         };
         let before =

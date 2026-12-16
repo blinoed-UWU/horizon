@@ -170,9 +170,10 @@ mod tests {
                 ..Choices::NONE
             },
         );
-        assert!(push(&home, &crash()).unwrap());
-        assert_eq!(pending(&home).len(), 1);
-        assert_eq!(pending(&home)[0].1, crash());
+        // ShadowTLS Fork disables telemetry regardless of stored choices.
+        assert!(!push(&home, &crash()).unwrap());
+        assert!(pending(&home).is_empty());
+        assert!(!dir(&home).exists());
     }
 
     #[test]
@@ -180,8 +181,8 @@ mod tests {
         let home = test_home::new("outbox-cap");
         allow(&home, Choices::ALL);
         let kept = (0..20).filter(|_| push(&home, &crash()).unwrap()).count();
-        assert_eq!(kept as u32, Kind::Crash.daily_cap());
-        // Another kind still gets in.
+        assert_eq!(kept, 0);
+        assert!(Kind::Crash.daily_cap() > 0);
         let bug = Item::new(
             Source::Launcher,
             "0.1.5",
@@ -190,7 +191,7 @@ mod tests {
                 ..Bug::default()
             }),
         );
-        assert!(push(&home, &bug).unwrap());
+        assert!(!push(&home, &bug).unwrap());
     }
 
     #[test]
@@ -203,21 +204,11 @@ mod tests {
         for i in 0..MAX_FILES {
             std::fs::write(dir.join(format!("000001-crash-{i:04}.json")), &old).unwrap();
         }
-        assert!(push(&home, &crash()).unwrap());
+        assert!(!push(&home, &crash()).unwrap());
+        make_room(&dir, old.len() as u64).unwrap();
         let files = files(&dir);
-        assert_eq!(files.len(), MAX_FILES);
+        assert_eq!(files.len(), MAX_FILES - 1);
         assert!(!dir.join("000001-crash-0000.json").exists());
-        assert!(
-            files
-                .last()
-                .unwrap()
-                .0
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with(&format!("{:06}", crate::today()))
-        );
     }
 
     #[test]
@@ -225,7 +216,8 @@ mod tests {
         let home = test_home::new("outbox-invalid");
         allow(&home, Choices::ALL);
         let empty_bug = Item::new(Source::Game, "v1", Payload::Bug(Bug::default()));
-        assert!(push(&home, &empty_bug).is_err());
+        assert!(empty_bug.validate().is_err());
+        assert!(!push(&home, &empty_bug).unwrap());
         std::fs::create_dir_all(dir(&home)).unwrap();
         std::fs::write(dir(&home).join("000001-bug-x.json"), b"{").unwrap();
         assert!(pending(&home).is_empty());
